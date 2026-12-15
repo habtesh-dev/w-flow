@@ -1,0 +1,12 @@
+{
+  "contract": "wflow-vault",
+  "version": "0.1.0",
+  "protocolVersion": 30,
+  "rustc": "1.100.1",
+  "sorobanSdk": "30.0.0",
+  "stellarCli": "30.0.1",
+  "target": "wasm32v1-none",
+  "wasmPath": "target/wasm32v1-none/release/wflow_vault.wasm",
+  "expectedWasmSizeBytes": 16524,
+  "expectedWasmSha256": "528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003"
+}

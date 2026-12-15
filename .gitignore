@@ -1,5 +1,8 @@
-# Dependencies
+# Dependencies & build artifacts
 node_modules/
+target/
+.stellar/
+test_snapshots/
 
 # Secrets & local environment files
 .env
