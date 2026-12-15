@@ -1,0 +1,19 @@
+{
+  "name": "w-flow-cap84-poc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isolated zero-Rust Node.js Testnet PoC for Stellar Protocol 30 / CAP-84 W-address deposit identification",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "^24.0.0"
+  },
+  "scripts": {
+    "poc:smoke": "node poc/smoke-test.mjs",
+    "poc:run": "node poc/run-testnet-poc.mjs",
+    "test": "node --test poc/poc.test.mjs"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "17.5.0"
+  }
+}

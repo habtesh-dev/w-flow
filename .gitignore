@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+
+# Secrets & local environment files
+.env
+.env.*
+*.key
+*.pem
+*secret*
+*mnemonic*
+*seed*
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
