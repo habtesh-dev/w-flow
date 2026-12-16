@@ -40,13 +40,12 @@ export function createDbPool(connectionString: string, overrides: Omit<PoolConfi
   });
 }
 
-export async function withTransaction<T>(
-  pool: Pool,
+export async function withClientTransaction<T>(
+  client: PoolClient,
   fn: (client: PoolClient) => Promise<T>,
 ): Promise<T> {
-  const client = await pool.connect();
+  await client.query('BEGIN');
   try {
-    await client.query('BEGIN');
     const result = await fn(client);
     await client.query('COMMIT');
     return result;
@@ -57,6 +56,16 @@ export async function withTransaction<T>(
       // Preserve original error if rollback fails on dropped socket
     }
     throw err;
+  }
+}
+
+export async function withTransaction<T>(
+  pool: Pool,
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  const client = await pool.connect();
+  try {
+    return await withClientTransaction(client, fn);
   } finally {
     client.release();
   }

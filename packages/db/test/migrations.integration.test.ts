@@ -71,14 +71,22 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
     assert.equal(row.data_checksums, 'on');
   });
 
-  it('applies 0001_init.sql cleanly, records checksum, and is idempotent on re-run', async () => {
+  it('applies 0001_init.sql and 0002_indexer_metadata.sql cleanly, preserves 0001 checksum, and is idempotent on re-run', async () => {
     const first = await runMigrations(testPool, MIGRATIONS_DIR);
-    assert.deepEqual(first.applied, ['0001_init.sql']);
+    assert.deepEqual(first.applied, ['0001_init.sql', '0002_indexer_metadata.sql']);
     assert.deepEqual(first.alreadyApplied, []);
+
+    const checksumRes = await testPool.query<{ version: string; sha256: string }>(
+      "SELECT version, sha256 FROM schema_migrations WHERE version = '0001_init.sql'",
+    );
+    assert.equal(
+      checksumRes.rows[0]?.sha256,
+      'b4f2235444216911a5777e630e1003fede464a6d3bc1baa7057e14092a27724b',
+    );
 
     const second = await runMigrations(testPool, MIGRATIONS_DIR);
     assert.deepEqual(second.applied, []);
-    assert.deepEqual(second.alreadyApplied, ['0001_init.sql']);
+    assert.deepEqual(second.alreadyApplied, ['0001_init.sql', '0002_indexer_metadata.sql']);
   });
 
   it('rejects running migrations if an applied SQL file checksum is tampered with', async () => {
