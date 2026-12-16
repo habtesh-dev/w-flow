@@ -20,6 +20,8 @@ import {
   parseHexSha256,
   parseLedgerSeq,
   parseNonNegativeI128,
+  parsePositiveI128,
+  parseU64,
   validateEventId,
 } from '../../core/src/index.js';
 import { withClientTransaction } from './pool.js';
@@ -704,18 +706,25 @@ export async function commitIndexedPage(
           txHash: ev.txHash,
         });
       } else if (ev.eventType === 'wflow_pause') {
-        // Monotonic ledger guard: prevent older backfill replay from overwriting newer pause state
-        const maxPauseRes = await tx.query<{ max_ledger: string | null }>(
-          `SELECT MAX(ledger) AS max_ledger
+        // Deterministic (ledger, event_id) monotonic guard:
+        // Stellar RPC event IDs are zero-padded `<toid>-<index>`, so ordering by
+        // (ledger DESC, event_id DESC) deterministically breaks ties even within the same ledger
+        // and prevents older backfilled pause events from overwriting newer on-chain state.
+        const latestPauseRes = await tx.query<{ ledger: string; event_id: string }>(
+          `SELECT ledger, event_id
            FROM chain_events
-           WHERE vault_id = $1 AND event_type = 'wflow_pause'`,
+           WHERE vault_id = $1 AND event_type = 'wflow_pause'
+           ORDER BY ledger DESC, event_id DESC
+           LIMIT 1`,
           [stream.vaultId],
         );
-        const maxPauseLedger =
-          maxPauseRes.rows[0]?.max_ledger !== null && maxPauseRes.rows[0]?.max_ledger !== undefined
-            ? parseLedgerSeq(maxPauseRes.rows[0].max_ledger)
-            : ev.ledger;
-        if (ev.ledger >= maxPauseLedger) {
+        const latestPause = latestPauseRes.rows[0];
+        const latestPauseLedger = latestPause ? parseLedgerSeq(latestPause.ledger) : ev.ledger;
+        const isLatestPause =
+          !latestPause ||
+          ev.ledger > latestPauseLedger ||
+          (ev.ledger === latestPauseLedger && ev.eventId >= latestPause.event_id);
+        if (isLatestPause) {
           await tx.query(
             `UPDATE vaults
              SET paused_on_chain = $2,
@@ -732,21 +741,89 @@ export async function commitIndexedPage(
           txHash: ev.txHash,
         });
       } else if (ev.eventType === 'wflow_sweep' || ev.eventType === 'wflow_rescue') {
-        // Requirement A: Zero-Assumption Rescue-vs-Settlement Race & Confirmation Protocol
+        // Requirement A & F-06: Vault-scoped sweep_id lookup with full attribute parity enforcement
         const matchBySweepId = await tx.query<{
           sweep_batch_id: string;
+          sac_contract_id: string;
+          destination_address: string;
+          expected_nonce: string;
+          amount_stroops: string;
+          is_rescue: boolean;
           state: string;
         }>(
-          `SELECT sweep_batch_id, state
+          `SELECT sweep_batch_id, sac_contract_id, destination_address,
+                  expected_nonce, amount_stroops, is_rescue, state
            FROM sweep_batches
-           WHERE sweep_id = $1
+           WHERE vault_id = $1 AND sweep_id = $2
            FOR UPDATE`,
-          [ev.sweepId],
+          [stream.vaultId, ev.sweepId],
         );
 
         const matchedRow = matchBySweepId.rows[0];
         if (matchedRow) {
-          if (matchedRow.state !== 'CONFIRMED') {
+          const expectedIsRescue = ev.eventType === 'wflow_rescue';
+          const mismatches: string[] = [];
+          if (matchedRow.sac_contract_id.trim() !== ev.token) {
+            mismatches.push(`token(db=${matchedRow.sac_contract_id.trim()},chain=${ev.token})`);
+          }
+          if (matchedRow.destination_address.trim() !== ev.destination) {
+            mismatches.push(
+              `destination(db=${matchedRow.destination_address.trim()},chain=${ev.destination})`,
+            );
+          }
+          if (parseU64(matchedRow.expected_nonce) !== ev.nonce) {
+            mismatches.push(
+              `nonce(db=${matchedRow.expected_nonce},chain=${ev.nonce.toString(10)})`,
+            );
+          }
+          if (parsePositiveI128(matchedRow.amount_stroops) !== ev.amount) {
+            mismatches.push(
+              `amount(db=${matchedRow.amount_stroops},chain=${ev.amount.toString(10)})`,
+            );
+          }
+          if (matchedRow.is_rescue !== expectedIsRescue) {
+            mismatches.push(`is_rescue(db=${String(matchedRow.is_rescue)},chain=${String(expectedIsRescue)})`);
+          }
+
+          if (mismatches.length > 0) {
+            // F-06: Never auto-confirm a local batch or mark deposits SWEPT when on-chain attributes diverge.
+            await tx.query(
+              `UPDATE sweep_batches
+               SET state = 'RECONCILIATION_REQUIRED',
+                   error_code = 'SWEEP_EVENT_ATTRIBUTE_MISMATCH',
+                   error_detail = $2,
+                   updated_at = now()
+               WHERE sweep_batch_id = $1`,
+              [
+                matchedRow.sweep_batch_id,
+                `On-chain ${ev.eventType} event_id=${ev.eventId} mismatched local batch: ${mismatches.join('; ')}`,
+              ],
+            );
+            nonceConflictBatchIds.push(matchedRow.sweep_batch_id);
+            await tx.query(
+              `UPDATE vaults
+               SET status = 'HALTED',
+                   halt_reason = 'SWEEP_ATTRIBUTE_MISMATCH_RECONCILIATION_REQUIRED',
+                   updated_at = now()
+               WHERE vault_id = $1 AND status <> 'RETIRED'`,
+              [stream.vaultId],
+            );
+            haltedVaultReasons.push('SWEEP_ATTRIBUTE_MISMATCH_RECONCILIATION_REQUIRED');
+            await appendSystemAuditLog(
+              tx,
+              'VAULT_HALTED_SWEEP_ATTRIBUTE_MISMATCH',
+              'vault',
+              stream.vaultId,
+              {
+                sweepBatchId: matchedRow.sweep_batch_id,
+                sweepId: ev.sweepId,
+                eventId: ev.eventId,
+                mismatches,
+                ledger: ev.ledger.toString(10),
+                txHash: ev.txHash,
+              },
+            );
+          } else if (matchedRow.state !== 'CONFIRMED') {
             await tx.query(
               `UPDATE sweep_batches
                SET state = 'CONFIRMED',
@@ -774,6 +851,43 @@ export async function commitIndexedPage(
             );
           }
         } else {
+          // F-06: Check for cross-vault sweep_id collision before nonce lookup or reconstruction
+          const crossVaultRes = await tx.query<{ sweep_batch_id: string; vault_id: string }>(
+            `SELECT sweep_batch_id, vault_id
+             FROM sweep_batches
+             WHERE sweep_id = $1 AND vault_id <> $2
+             LIMIT 1`,
+            [ev.sweepId, stream.vaultId],
+          );
+          const crossVaultMatch = crossVaultRes.rows[0];
+          if (crossVaultMatch) {
+            await tx.query(
+              `UPDATE vaults
+               SET status = 'HALTED',
+                   halt_reason = 'CROSS_VAULT_SWEEP_ID_COLLISION',
+                   updated_at = now()
+               WHERE vault_id = $1 AND status <> 'RETIRED'`,
+              [stream.vaultId],
+            );
+            haltedVaultReasons.push('CROSS_VAULT_SWEEP_ID_COLLISION');
+            await appendSystemAuditLog(
+              tx,
+              'VAULT_HALTED_CROSS_VAULT_SWEEP_ID_COLLISION',
+              'vault',
+              stream.vaultId,
+              {
+                foreignVaultId: crossVaultMatch.vault_id,
+                foreignSweepBatchId: crossVaultMatch.sweep_batch_id,
+                sweepId: ev.sweepId,
+                eventId: ev.eventId,
+                nonce: ev.nonce.toString(10),
+                ledger: ev.ledger.toString(10),
+                txHash: ev.txHash,
+              },
+            );
+            continue;
+          }
+
           // Check whether any active local sweep_batch occupies (vault_id, expected_nonce = ev.nonce)
           const activeNonceRes = await tx.query<{
             sweep_batch_id: string;

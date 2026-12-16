@@ -30,7 +30,10 @@ import {
   type FailoverRpcManager,
   type GetEventsRequest,
   RpcHistoryUnavailableError,
+  RpcProtocolError,
+  RpcTransientError,
 } from './rpc-client.js';
+import { parseStrictSafeInt } from './config.js';
 
 export interface PollStreamOptions {
   readonly pageLimit: number;
@@ -116,6 +119,12 @@ export async function pollSingleStream(
   stream: MonitoredStreamDescriptor,
   options: PollStreamOptions,
 ): Promise<PollStreamResult> {
+  parseStrictSafeInt(options.pageLimit, 'pageLimit', 1, 1_000);
+  parseStrictSafeInt(options.maxPagesPerTick, 'maxPagesPerTick', 1, 500);
+  if (options.maxScanSpanLedgers <= 0n || options.maxScanSpanLedgers > 10_000n) {
+    throw new InvariantViolationError('maxScanSpanLedgers must be within [1, 10000]');
+  }
+
   const lockKey = deriveStreamLockKey(stream.vaultId, stream.streamKind, stream.targetContractId);
   const filter = buildFilterForStream(stream);
 
@@ -170,178 +179,46 @@ export async function pollSingleStream(
       };
     }
 
-    const { provider, health } = await rpcManager.selectHealthyProvider();
-
-    // Retention-gap fail-closed guard
-    if (checkpoint.lastProcessedLedger < health.oldestLedger) {
-      const halted = await haltStreamFailClosed(lockClient, {
-        stream,
-        nextStatus: 'RETENTION_GAP_HALTED',
-        errorMessage: `RETENTION_GAP: last_processed_ledger=${checkpoint.lastProcessedLedger.toString(10)} < rpc_oldest_ledger=${health.oldestLedger.toString(10)}`,
-        auditAction: 'VAULT_HALTED_RETENTION_GAP',
-        auditDetails: {
-          providerId: provider.providerId,
-          lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
-          rpcOldestLedger: health.oldestLedger.toString(10),
-          rpcLatestLedger: health.latestLedger.toString(10),
-        },
-        haltVaultReason: 'RETENTION_GAP_HALTED',
-      });
-      options.logger?.error(
-        {
-          vaultId: stream.vaultId,
-          streamKind: stream.streamKind,
-          targetContractId: stream.targetContractId,
-          providerId: provider.providerId,
-          lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
-          oldestLedger: health.oldestLedger.toString(10),
-        },
-        'Retention gap detected; halted stream and vault fail-closed',
-      );
-      return {
-        outcome: 'HALTED_RETENTION_GAP' as const,
-        providerId: provider.providerId,
-        pagesProcessed: 0,
-        insertedEvents: 0,
-        duplicateEvents: 0,
-        insertedDeposits: 0,
-        checkpoint: halted,
-      };
-    }
-
-    // Proactive retention-margin alert
-    const retentionBuffer = checkpoint.lastProcessedLedger - health.oldestLedger;
-    if (retentionBuffer < RETENTION_MARGIN_ALERT_LEDGERS) {
-      options.logger?.warn(
-        {
-          vaultId: stream.vaultId,
-          streamKind: stream.streamKind,
-          targetContractId: stream.targetContractId,
-          retentionBufferLedgers: retentionBuffer.toString(10),
-        },
-        'Low RPC retention buffer remaining (< ~1 day)',
-      );
-    }
-
-    // Determine query mode: discard opaque cursor if switching providers
-    const sameProvider = checkpoint.rpcProviderId === provider.providerId;
-    let activeCursor: string | null = sameProvider ? checkpoint.lastCursor : null;
-
-    let chunkEndLedger: LedgerSeq | null = null;
-    if (activeCursor === null) {
-      // REQUIREMENT B: Explicit lagging-secondary guard (never send startLedger > latestLedger,
-      // never regress checkpoint or last_chain_ledger)
-      if (checkpoint.lastProcessedLedger > health.latestLedger) {
-        const providerLag = checkpoint.lastProcessedLedger - health.latestLedger;
-        options.logger?.warn(
-          {
-            vaultId: stream.vaultId,
-            streamKind: stream.streamKind,
-            targetContractId: stream.targetContractId,
-            providerId: provider.providerId,
-            checkpointLedger: checkpoint.lastProcessedLedger.toString(10),
-            providerLatestLedger: health.latestLedger.toString(10),
-            providerBehindLedgers: providerLag.toString(10),
-          },
-          'Active RPC provider is behind persisted checkpoint; skipping tick without regression',
-        );
-        return {
-          outcome: 'PROVIDER_BEHIND_CHECKPOINT' as const,
-          providerId: provider.providerId,
-          pagesProcessed: 0,
-          insertedEvents: 0,
-          duplicateEvents: 0,
-          insertedDeposits: 0,
-          checkpoint,
-        };
-      }
-
-      const maxBound = parseLedgerSeq(
-        checkpoint.lastProcessedLedger + options.maxScanSpanLedgers,
-      );
-      const tipExclusive = parseLedgerSeq(health.latestLedger + 1n);
-      chunkEndLedger = maxBound < tipExclusive ? maxBound : tipExclusive;
-    }
-
+    // F-04: Support Secondary RPC failover even when Primary passes getHealth() but fails getEvents().
+    const failedProviderIds = new Set<string>();
     let pagesProcessed = 0;
     let insertedEvents = 0;
     let duplicateEvents = 0;
     let insertedDeposits = 0;
 
-    for (let page = 0; page < options.maxPagesPerTick; page += 1) {
-      const request: GetEventsRequest =
-        activeCursor !== null
-          ? { filters: [filter], cursor: activeCursor, limit: options.pageLimit }
-          : {
-              filters: [filter],
-              startLedger: checkpoint.lastProcessedLedger,
-              ...(chunkEndLedger !== null ? { endLedger: chunkEndLedger } : {}),
-              limit: options.pageLimit,
-            };
+    while (true) {
+      const { provider, health } = await rpcManager.selectHealthyProvider({
+        excludeProviderIds: failedProviderIds,
+      });
 
-      let rpcResp;
-      try {
-        rpcResp = await rpcManager.getEventsFromProvider(provider, request);
-      } catch (err) {
-        if (err instanceof RpcHistoryUnavailableError) {
-          const halted = await haltStreamFailClosed(lockClient, {
-            stream,
-            nextStatus: 'RETENTION_GAP_HALTED',
-            errorMessage: err.message,
-            auditAction: 'VAULT_HALTED_RETENTION_GAP',
-            auditDetails: {
-              providerId: provider.providerId,
-              lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
-              error: err.message,
-            },
-            haltVaultReason: 'RETENTION_GAP_HALTED',
-          });
-          return {
-            outcome: 'HALTED_RETENTION_GAP' as const,
-            providerId: provider.providerId,
-            pagesProcessed,
-            insertedEvents,
-            duplicateEvents,
-            insertedDeposits,
-            checkpoint: halted,
-          };
-        }
-        // Transient or protocol error -> abort tick WITHOUT advancing checkpoint!
-        throw err;
-      }
-
-      // Pre-decode & validate ALL events strictly outside DB transaction (zero silent skips)
-      let decoded: DecodedChainEvent[];
-      let rawPayloadsByEventId: Map<string, unknown>;
-      try {
-        const res = decodePageOrThrow(stream, rpcResp.events);
-        decoded = res.decoded;
-        rawPayloadsByEventId = res.rawPayloadsByEventId;
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
+      // Retention-gap fail-closed guard
+      if (checkpoint.lastProcessedLedger < health.oldestLedger) {
         const halted = await haltStreamFailClosed(lockClient, {
           stream,
-          nextStatus: 'ERROR_HALTED',
-          errorMessage: `DECODE_ERROR: ${errMsg}`,
-          auditAction: 'STREAM_HALTED_DECODE_ERROR',
+          nextStatus: 'RETENTION_GAP_HALTED',
+          errorMessage: `RETENTION_GAP: last_processed_ledger=${checkpoint.lastProcessedLedger.toString(10)} < rpc_oldest_ledger=${health.oldestLedger.toString(10)}`,
+          auditAction: 'VAULT_HALTED_RETENTION_GAP',
           auditDetails: {
             providerId: provider.providerId,
             lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
-            pageIndex: page,
-            error: errMsg,
+            rpcOldestLedger: health.oldestLedger.toString(10),
+            rpcLatestLedger: health.latestLedger.toString(10),
           },
+          haltVaultReason: 'RETENTION_GAP_HALTED',
         });
         options.logger?.error(
           {
             vaultId: stream.vaultId,
             streamKind: stream.streamKind,
             targetContractId: stream.targetContractId,
-            error: errMsg,
+            providerId: provider.providerId,
+            lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
+            oldestLedger: health.oldestLedger.toString(10),
           },
-          'Event decoding failed; aborted page and halted stream without advancing checkpoint',
+          'Retention gap detected; halted stream and vault fail-closed',
         );
         return {
-          outcome: 'HALTED_DECODE_ERROR' as const,
+          outcome: 'HALTED_RETENTION_GAP' as const,
           providerId: provider.providerId,
           pagesProcessed,
           insertedEvents,
@@ -351,79 +228,242 @@ export async function pollSingleStream(
         };
       }
 
-      const pagePlan = planPageIngestion({
-        events: decoded,
-        seenEventIds: new Set(),
-        previousCheckpoint: {
-          lastCursor: activeCursor,
-          lastProcessedLedger: checkpoint.lastProcessedLedger,
-          lastEventId: checkpoint.lastEventId,
-        },
-        responseCursor: rpcResp.cursor,
-        responseLatestLedger: rpcResp.latestLedger,
-        endLedger: chunkEndLedger,
-      });
-
-      const commitRes = await commitIndexedPage(lockClient, {
-        stream,
-        expectedCheckpoint: checkpoint,
-        rpcProviderId: provider.providerId,
-        events: pagePlan.accepted,
-        rawPayloadsByEventId,
-        nextCursor: pagePlan.nextCheckpoint.lastCursor,
-        nextProcessedLedger: pagePlan.nextCheckpoint.lastProcessedLedger,
-        nextEventId: pagePlan.nextCheckpoint.lastEventId,
-        observedChainLedger: rpcResp.latestLedger,
-        allowedCheckpointStatuses: ['RUNNING'],
-        ...(options.beforeCommitHook ? { beforeCommitHook: options.beforeCommitHook } : {}),
-      });
-
-      const prevCursor = activeCursor;
-      checkpoint = commitRes.updatedCheckpoint;
-      activeCursor = checkpoint.lastCursor;
-      pagesProcessed += 1;
-      insertedEvents += commitRes.insertedEventCount;
-      duplicateEvents += commitRes.duplicateEventCount + pagePlan.duplicates.length;
-      insertedDeposits += commitRes.insertedDepositCount;
-
-      if (
-        pagePlan.truncatedByEndLedger ||
-        rpcResp.events.length === 0 ||
-        rpcResp.events.length < options.pageLimit ||
-        activeCursor === null ||
-        activeCursor === prevCursor
-      ) {
-        break;
+      // Proactive retention-margin alert
+      const retentionBuffer = checkpoint.lastProcessedLedger - health.oldestLedger;
+      if (retentionBuffer < RETENTION_MARGIN_ALERT_LEDGERS) {
+        options.logger?.warn(
+          {
+            vaultId: stream.vaultId,
+            streamKind: stream.streamKind,
+            targetContractId: stream.targetContractId,
+            retentionBufferLedgers: retentionBuffer.toString(10),
+          },
+          'Low RPC retention buffer remaining (< ~1 day)',
+        );
       }
-    }
 
-    const lagLedgers =
-      health.latestLedger > checkpoint.lastProcessedLedger
-        ? health.latestLedger - checkpoint.lastProcessedLedger
-        : 0n;
-    if (lagLedgers > LAG_WARN_THRESHOLD_LEDGERS) {
-      options.logger?.warn(
-        {
-          vaultId: stream.vaultId,
-          streamKind: stream.streamKind,
-          targetContractId: stream.targetContractId,
-          lagLedgers: lagLedgers.toString(10),
-          lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
-          latestLedger: health.latestLedger.toString(10),
-        },
-        'Indexer stream lag exceeds warning threshold',
-      );
-    }
+      // Determine query mode: discard opaque cursor if switching providers
+      const sameProvider = checkpoint.rpcProviderId === provider.providerId;
+      let activeCursor: string | null = sameProvider ? checkpoint.lastCursor : null;
 
-    return {
-      outcome: 'POLLED' as const,
-      providerId: provider.providerId,
-      pagesProcessed,
-      insertedEvents,
-      duplicateEvents,
-      insertedDeposits,
-      checkpoint,
-    };
+      let chunkEndLedger: LedgerSeq | null = null;
+      if (activeCursor === null) {
+        // REQUIREMENT B: Explicit lagging-secondary guard (never send startLedger > latestLedger,
+        // never regress checkpoint or last_chain_ledger)
+        if (checkpoint.lastProcessedLedger > health.latestLedger) {
+          const providerLag = checkpoint.lastProcessedLedger - health.latestLedger;
+          options.logger?.warn(
+            {
+              vaultId: stream.vaultId,
+              streamKind: stream.streamKind,
+              targetContractId: stream.targetContractId,
+              providerId: provider.providerId,
+              checkpointLedger: checkpoint.lastProcessedLedger.toString(10),
+              providerLatestLedger: health.latestLedger.toString(10),
+              providerBehindLedgers: providerLag.toString(10),
+            },
+            'Active RPC provider is behind persisted checkpoint; skipping tick without regression',
+          );
+          return {
+            outcome: 'PROVIDER_BEHIND_CHECKPOINT' as const,
+            providerId: provider.providerId,
+            pagesProcessed,
+            insertedEvents,
+            duplicateEvents,
+            insertedDeposits,
+            checkpoint,
+          };
+        }
+
+        const maxBound = parseLedgerSeq(
+          checkpoint.lastProcessedLedger + options.maxScanSpanLedgers,
+        );
+        const tipExclusive = parseLedgerSeq(health.latestLedger + 1n);
+        chunkEndLedger = maxBound < tipExclusive ? maxBound : tipExclusive;
+      }
+
+      let failedOverToNextProvider = false;
+      for (let page = pagesProcessed; page < options.maxPagesPerTick; page += 1) {
+        const request: GetEventsRequest =
+          activeCursor !== null
+            ? { filters: [filter], cursor: activeCursor, limit: options.pageLimit }
+            : {
+                filters: [filter],
+                startLedger: checkpoint.lastProcessedLedger,
+                ...(chunkEndLedger !== null ? { endLedger: chunkEndLedger } : {}),
+                limit: options.pageLimit,
+              };
+
+        let rpcResp;
+        try {
+          rpcResp = await rpcManager.getEventsFromProvider(provider, request);
+        } catch (err) {
+          if (err instanceof RpcHistoryUnavailableError) {
+            const halted = await haltStreamFailClosed(lockClient, {
+              stream,
+              nextStatus: 'RETENTION_GAP_HALTED',
+              errorMessage: err.message,
+              auditAction: 'VAULT_HALTED_RETENTION_GAP',
+              auditDetails: {
+                providerId: provider.providerId,
+                lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
+                error: err.message,
+              },
+              haltVaultReason: 'RETENTION_GAP_HALTED',
+            });
+            return {
+              outcome: 'HALTED_RETENTION_GAP' as const,
+              providerId: provider.providerId,
+              pagesProcessed,
+              insertedEvents,
+              duplicateEvents,
+              insertedDeposits,
+              checkpoint: halted,
+            };
+          }
+
+          const canFailover =
+            (err instanceof RpcTransientError || err instanceof RpcProtocolError) &&
+            failedProviderIds.size + 1 < rpcManager.providerCount;
+          if (canFailover) {
+            failedProviderIds.add(provider.providerId);
+            options.logger?.warn(
+              {
+                vaultId: stream.vaultId,
+                streamKind: stream.streamKind,
+                targetContractId: stream.targetContractId,
+                failedProviderId: provider.providerId,
+                err: err instanceof Error ? err.message : String(err),
+              },
+              'Provider getEvents failed after healthy getHealth; failing over to next RPC provider',
+            );
+            failedOverToNextProvider = true;
+            break;
+          }
+
+          // No remaining fallback provider -> abort tick WITHOUT advancing checkpoint!
+          throw err;
+        }
+
+        // Pre-decode & validate ALL events strictly outside DB transaction (zero silent skips)
+        let decoded: DecodedChainEvent[];
+        let rawPayloadsByEventId: Map<string, unknown>;
+        try {
+          const res = decodePageOrThrow(stream, rpcResp.events);
+          decoded = res.decoded;
+          rawPayloadsByEventId = res.rawPayloadsByEventId;
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          const halted = await haltStreamFailClosed(lockClient, {
+            stream,
+            nextStatus: 'ERROR_HALTED',
+            errorMessage: `DECODE_ERROR: ${errMsg}`,
+            auditAction: 'STREAM_HALTED_DECODE_ERROR',
+            auditDetails: {
+              providerId: provider.providerId,
+              lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
+              pageIndex: page,
+              error: errMsg,
+            },
+          });
+          options.logger?.error(
+            {
+              vaultId: stream.vaultId,
+              streamKind: stream.streamKind,
+              targetContractId: stream.targetContractId,
+              error: errMsg,
+            },
+            'Event decoding failed; aborted page and halted stream without advancing checkpoint',
+          );
+          return {
+            outcome: 'HALTED_DECODE_ERROR' as const,
+            providerId: provider.providerId,
+            pagesProcessed,
+            insertedEvents,
+            duplicateEvents,
+            insertedDeposits,
+            checkpoint: halted,
+          };
+        }
+
+        const pagePlan = planPageIngestion({
+          events: decoded,
+          seenEventIds: new Set(),
+          previousCheckpoint: {
+            lastCursor: activeCursor,
+            lastProcessedLedger: checkpoint.lastProcessedLedger,
+            lastEventId: checkpoint.lastEventId,
+          },
+          responseCursor: rpcResp.cursor,
+          responseLatestLedger: rpcResp.latestLedger,
+          endLedger: chunkEndLedger,
+        });
+
+        const commitRes = await commitIndexedPage(lockClient, {
+          stream,
+          expectedCheckpoint: checkpoint,
+          rpcProviderId: provider.providerId,
+          events: pagePlan.accepted,
+          rawPayloadsByEventId,
+          nextCursor: pagePlan.nextCheckpoint.lastCursor,
+          nextProcessedLedger: pagePlan.nextCheckpoint.lastProcessedLedger,
+          nextEventId: pagePlan.nextCheckpoint.lastEventId,
+          observedChainLedger: rpcResp.latestLedger,
+          allowedCheckpointStatuses: ['RUNNING'],
+          ...(options.beforeCommitHook ? { beforeCommitHook: options.beforeCommitHook } : {}),
+        });
+
+        const prevCursor = activeCursor;
+        checkpoint = commitRes.updatedCheckpoint;
+        activeCursor = checkpoint.lastCursor;
+        pagesProcessed += 1;
+        insertedEvents += commitRes.insertedEventCount;
+        duplicateEvents += commitRes.duplicateEventCount + pagePlan.duplicates.length;
+        insertedDeposits += commitRes.insertedDepositCount;
+
+        if (
+          pagePlan.truncatedByEndLedger ||
+          rpcResp.events.length === 0 ||
+          rpcResp.events.length < options.pageLimit ||
+          activeCursor === null ||
+          activeCursor === prevCursor
+        ) {
+          break;
+        }
+      }
+
+      if (failedOverToNextProvider) {
+        continue;
+      }
+
+      const lagLedgers =
+        health.latestLedger > checkpoint.lastProcessedLedger
+          ? health.latestLedger - checkpoint.lastProcessedLedger
+          : 0n;
+      if (lagLedgers > LAG_WARN_THRESHOLD_LEDGERS) {
+        options.logger?.warn(
+          {
+            vaultId: stream.vaultId,
+            streamKind: stream.streamKind,
+            targetContractId: stream.targetContractId,
+            lagLedgers: lagLedgers.toString(10),
+            lastProcessedLedger: checkpoint.lastProcessedLedger.toString(10),
+            latestLedger: health.latestLedger.toString(10),
+          },
+          'Indexer stream lag exceeds warning threshold',
+        );
+      }
+
+      return {
+        outcome: 'POLLED' as const,
+        providerId: provider.providerId,
+        pagesProcessed,
+        insertedEvents,
+        duplicateEvents,
+        insertedDeposits,
+        checkpoint,
+      };
+    }
   });
 
   if (!lockResult.acquired || !lockResult.result) {
@@ -452,12 +492,21 @@ export interface BackfillStreamParams {
   readonly logger?: Logger;
 }
 
+export interface IncompleteBackfillChunkInfo {
+  readonly chunkStart: LedgerSeq;
+  readonly chunkEndInclusive: LedgerSeq;
+  readonly pagesProcessedInChunk: number;
+  readonly reason: string;
+}
+
 export interface BackfillStreamResult {
+  readonly completed: boolean;
   readonly chunksProcessed: number;
   readonly pagesProcessed: number;
   readonly insertedEvents: number;
   readonly duplicateEvents: number;
   readonly insertedDeposits: number;
+  readonly incompleteChunk?: IncompleteBackfillChunkInfo;
   readonly finalCheckpoint: PersistedCheckpoint;
 }
 
@@ -465,6 +514,12 @@ export interface BackfillStreamResult {
  * Replay an explicit bounded ledger range [fromLedger, toLedger] (inclusive) in configurable
  * chunk sizes using the EXACT same atomic ingestion path, optionally authorizing an audited
  * filter-fingerprint reset first.
+ *
+ * F-01 Guarantees:
+ * - Strictly validates chunkLedgers (1..10000), pageLimit (1..1000), maxPagesPerChunk (1..500).
+ * - Never advances chunkStart unless RPC positively confirms chunk exhaustion.
+ * - If maxPagesPerChunk is reached before exhaustion, preserves the checkpoint, keeps status
+ *   in BACKFILLING (NEVER transitions to RUNNING), and returns { completed: false, incompleteChunk }.
  */
 export async function backfillStreamRange(
   pool: Pool,
@@ -477,6 +532,13 @@ export async function backfillStreamRange(
   if (params.chunkLedgers <= 0n || params.chunkLedgers > 10_000n) {
     throw new InvariantViolationError('chunkLedgers must be within [1, 10000]');
   }
+  const pageLimit = parseStrictSafeInt(params.pageLimit, 'pageLimit', 1, 1_000);
+  const maxPagesPerChunk = parseStrictSafeInt(
+    params.maxPagesPerChunk,
+    'maxPagesPerChunk',
+    1,
+    500,
+  );
 
   const lockKey = deriveStreamLockKey(
     params.stream.vaultId,
@@ -541,15 +603,18 @@ export async function backfillStreamRange(
       const chunkEndExclusive = parseLedgerSeq(chunkEndInclusive + 1n);
 
       let pageCursor: string | null = null;
-      for (let page = 0; page < params.maxPagesPerChunk; page += 1) {
+      let chunkExhausted = false;
+      let pagesInChunk = 0;
+
+      for (let page = 0; page < maxPagesPerChunk; page += 1) {
         const request: GetEventsRequest =
           pageCursor !== null
-            ? { filters: [filter], cursor: pageCursor, limit: params.pageLimit }
+            ? { filters: [filter], cursor: pageCursor, limit: pageLimit }
             : {
                 filters: [filter],
                 startLedger: parseLedgerSeq(chunkStart),
                 endLedger: chunkEndExclusive,
-                limit: params.pageLimit,
+                limit: pageLimit,
               };
 
         const rpcResp = await rpcManager.getEventsFromProvider(provider, request);
@@ -568,11 +633,20 @@ export async function backfillStreamRange(
           endLedger: chunkEndExclusive,
         });
 
-        // Never regress persisted lastProcessedLedger while backfilling earlier ledgers
+        // Never regress persisted lastProcessedLedger or lastEventId while backfilling earlier ledgers (F-09)
         const nextLedger =
           pagePlan.nextCheckpoint.lastProcessedLedger > checkpoint.lastProcessedLedger
             ? pagePlan.nextCheckpoint.lastProcessedLedger
             : checkpoint.lastProcessedLedger;
+        const tailEvent = pagePlan.accepted[pagePlan.accepted.length - 1] ?? null;
+        const tailAdvancesCheckpointEvent =
+          tailEvent !== null &&
+          (tailEvent.ledger > checkpoint.lastProcessedLedger ||
+            (tailEvent.ledger === checkpoint.lastProcessedLedger &&
+              (checkpoint.lastEventId === null || tailEvent.eventId > checkpoint.lastEventId)));
+        const nextEventId = tailAdvancesCheckpointEvent
+          ? tailEvent.eventId
+          : checkpoint.lastEventId;
 
         // Clear persisted cursor during backfill so live polling resumes cleanly from startLedger
         const commitRes = await commitIndexedPage(lockClient, {
@@ -583,35 +657,77 @@ export async function backfillStreamRange(
           rawPayloadsByEventId,
           nextCursor: null,
           nextProcessedLedger: nextLedger,
-          nextEventId: pagePlan.nextCheckpoint.lastEventId,
+          nextEventId,
           observedChainLedger: rpcResp.latestLedger,
           allowedCheckpointStatuses: ['BACKFILLING'],
         });
 
         checkpoint = commitRes.updatedCheckpoint;
         pagesProcessed += 1;
+        pagesInChunk += 1;
         insertedEvents += commitRes.insertedEventCount;
         duplicateEvents += commitRes.duplicateEventCount + pagePlan.duplicates.length;
         insertedDeposits += commitRes.insertedDepositCount;
 
-        const nextPageCursor: string | null = pagePlan.nextCheckpoint.lastCursor;
+        // F-01: Positively confirm chunk exhaustion before ever allowing chunkStart to advance.
+        // An exact page-boundary full page (events.length === pageLimit && !truncatedByEndLedger)
+        // does NOT confirm exhaustion until a subsequent page returns < pageLimit or hits endLedger.
         if (
           pagePlan.truncatedByEndLedger ||
           rpcResp.events.length === 0 ||
-          rpcResp.events.length < params.pageLimit ||
-          nextPageCursor === null ||
-          nextPageCursor === pageCursor
+          rpcResp.events.length < pageLimit
         ) {
+          chunkExhausted = true;
           break;
         }
+
+        const nextPageCursor: string | null = pagePlan.nextCheckpoint.lastCursor;
+        if (nextPageCursor === null || nextPageCursor === pageCursor) {
+          throw new RpcProtocolError(
+            provider.providerId,
+            `Backfill RPC returned non-advancing cursor on full page in chunk [${chunkStart.toString(10)}, ${chunkEndInclusive.toString(10)}]`,
+          );
+        }
         pageCursor = nextPageCursor;
+      }
+
+      if (!chunkExhausted) {
+        // F-01: Do NOT advance chunkStart and do NOT transition stream to RUNNING.
+        const reason = `Reached maxPagesPerChunk (${maxPagesPerChunk}) before RPC confirmed exhaustion for chunk [${chunkStart.toString(10)}, ${chunkEndInclusive.toString(10)}]; re-run backfill with smaller --chunk-ledgers or larger --max-pages`;
+        params.logger?.error(
+          {
+            vaultId: params.stream.vaultId,
+            streamKind: params.stream.streamKind,
+            targetContractId: params.stream.targetContractId,
+            chunkStart: chunkStart.toString(10),
+            chunkEndInclusive: chunkEndInclusive.toString(10),
+            pagesInChunk,
+            maxPagesPerChunk,
+          },
+          reason,
+        );
+        return {
+          completed: false,
+          chunksProcessed,
+          pagesProcessed,
+          insertedEvents,
+          duplicateEvents,
+          insertedDeposits,
+          incompleteChunk: {
+            chunkStart: parseLedgerSeq(chunkStart),
+            chunkEndInclusive: parseLedgerSeq(chunkEndInclusive),
+            pagesProcessedInChunk: pagesInChunk,
+            reason,
+          },
+          finalCheckpoint: checkpoint,
+        };
       }
 
       chunksProcessed += 1;
       chunkStart = chunkEndInclusive + 1n;
     }
 
-    // Transition cleanly back to RUNNING after complete range replay
+    // Transition cleanly back to RUNNING ONLY after every chunk positively confirmed exhaustion
     checkpoint = await transitionCheckpointStatus(
       lockClient,
       params.stream,
@@ -620,6 +736,7 @@ export async function backfillStreamRange(
     );
 
     return {
+      completed: true,
       chunksProcessed,
       pagesProcessed,
       insertedEvents,

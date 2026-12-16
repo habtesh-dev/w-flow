@@ -50,6 +50,74 @@ export function assertNoSigningKeysInEnv(env: NodeJS.ProcessEnv): void {
   }
 }
 
+const STRICT_NON_NEGATIVE_INT_RE = /^(?:0|[1-9][0-9]*)$/;
+
+/**
+ * Strictly parse a safe integer within [min, max] from string or number input.
+ * Rejects floats, NaN, Infinity, empty strings, trailing garbage, and out-of-range values.
+ */
+export function parseStrictSafeInt(
+  raw: unknown,
+  label: string,
+  min: number,
+  max: number,
+): number {
+  let num: number;
+  if (typeof raw === 'number') {
+    if (!Number.isSafeInteger(raw)) {
+      throw new RangeError(`${label} must be a safe integer (got ${String(raw)})`);
+    }
+    num = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!STRICT_NON_NEGATIVE_INT_RE.test(trimmed)) {
+      throw new RangeError(`${label} must be a base-10 integer string (got "${raw}")`);
+    }
+    num = Number(trimmed);
+    if (!Number.isSafeInteger(num)) {
+      throw new RangeError(`${label} exceeds Number.MAX_SAFE_INTEGER (got "${raw}")`);
+    }
+  } else {
+    throw new TypeError(`${label} must be a safe integer or integer string (got ${typeof raw})`);
+  }
+
+  if (num < min || num > max) {
+    throw new RangeError(`${label} must be within [${min}, ${max}] (got ${num})`);
+  }
+  return num;
+}
+
+/**
+ * Redact an RPC URL down to `protocol//host` before logging so embedded userinfo,
+ * path API keys (e.g. `/v2/<token>`), query-string secrets (`?api_key=...`), and
+ * fragments can never leak into structured logs (F-07).
+ */
+export function redactRpcUrlForLogging(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '[REDACTED_NON_HTTP_URL]';
+    }
+    return `${parsed.protocol}//${parsed.host}`;
+  } catch {
+    return '[REDACTED_INVALID_URL]';
+  }
+}
+
+function strictSafeIntSchema(label: string, min: number, max: number) {
+  return z.unknown().transform((val, ctx): number => {
+    try {
+      return parseStrictSafeInt(val, label, min, max);
+    } catch (err) {
+      ctx.addIssue({
+        code: 'custom',
+        message: err instanceof Error ? err.message : String(err),
+      });
+      return z.NEVER;
+    }
+  });
+}
+
 const IndexerEnvSchema = z.object({
   DATABASE_URL: z
     .string()
@@ -69,13 +137,13 @@ const IndexerEnvSchema = z.object({
     .refine((u) => u.startsWith('http://') || u.startsWith('https://'), 'Must be http(s) URL')
     .optional(),
   SECONDARY_RPC_PROVIDER_ID: z.string().trim().min(1).default('secondary'),
-  INDEXER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).max(300_000).default(5_000),
-  INDEXER_PAGE_LIMIT: z.coerce.number().int().min(1).max(1_000).default(200),
-  INDEXER_MAX_PAGES_PER_TICK: z.coerce.number().int().min(1).max(500).default(25),
-  INDEXER_MAX_SCAN_SPAN_LEDGERS: z.coerce.number().int().min(1).max(10_000).default(5_000),
-  INDEXER_MAX_CONCURRENT_STREAMS: z.coerce.number().int().min(1).max(16).default(4),
-  INDEXER_RPC_TIMEOUT_MS: z.coerce.number().int().min(1_000).max(120_000).default(15_000),
-  INDEXER_CATCHUP_MAX_LAG_LEDGERS: z.coerce.number().int().min(0).max(1_000).default(2),
+  INDEXER_POLL_INTERVAL_MS: strictSafeIntSchema('INDEXER_POLL_INTERVAL_MS', 500, 300_000),
+  INDEXER_PAGE_LIMIT: strictSafeIntSchema('INDEXER_PAGE_LIMIT', 1, 1_000),
+  INDEXER_MAX_PAGES_PER_TICK: strictSafeIntSchema('INDEXER_MAX_PAGES_PER_TICK', 1, 500),
+  INDEXER_MAX_SCAN_SPAN_LEDGERS: strictSafeIntSchema('INDEXER_MAX_SCAN_SPAN_LEDGERS', 1, 10_000),
+  INDEXER_MAX_CONCURRENT_STREAMS: strictSafeIntSchema('INDEXER_MAX_CONCURRENT_STREAMS', 1, 16),
+  INDEXER_RPC_TIMEOUT_MS: strictSafeIntSchema('INDEXER_RPC_TIMEOUT_MS', 1_000, 120_000),
+  INDEXER_CATCHUP_MAX_LAG_LEDGERS: strictSafeIntSchema('INDEXER_CATCHUP_MAX_LAG_LEDGERS', 0, 1_000),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),

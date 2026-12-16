@@ -1,5 +1,5 @@
 import { createDbLogger, createDbPool } from '../../../packages/db/src/index.js';
-import { loadIndexerConfig } from './config.js';
+import { loadIndexerConfig, redactRpcUrlForLogging } from './config.js';
 import { FailoverRpcManager, JsonRpcStellarProvider, type StellarRpcProvider } from './rpc-client.js';
 import { StreamScheduler } from './scheduler.js';
 
@@ -50,8 +50,11 @@ async function main(): Promise<void> {
 
   logger.info(
     {
-      primaryRpcUrl: config.primaryRpcUrl,
+      primaryRpcOrigin: redactRpcUrlForLogging(config.primaryRpcUrl),
       hasSecondaryRpc: config.secondaryRpcUrl !== undefined,
+      ...(config.secondaryRpcUrl
+        ? { secondaryRpcOrigin: redactRpcUrlForLogging(config.secondaryRpcUrl) }
+        : {}),
       pollIntervalMs: config.pollIntervalMs,
       pageLimit: config.pageLimit,
       maxScanSpanLedgers: config.maxScanSpanLedgers.toString(10),

@@ -17,6 +17,7 @@ import {
   hash,
   nativeToScVal,
   rpc,
+  scValToNative,
   xdr,
 } from '@stellar/stellar-sdk';
 import {
@@ -104,6 +105,50 @@ function deriveContractId(deployerPub: string, salt: Uint8Array): string {
     }),
   );
   return StrKey.encodeContract(hash(preimage.toXDR()));
+}
+
+async function simulateReadOnly(
+  server: rpc.Server,
+  sourcePublicKey: string,
+  operation: xdr.Operation,
+): Promise<unknown> {
+  const acct = await server.getAccount(sourcePublicKey);
+  const tx = new TransactionBuilder(acct, { fee: '100', networkPassphrase: Networks.TESTNET })
+    .addMemo(Memo.none())
+    .addOperation(operation)
+    .setTimeout(30)
+    .build();
+  const sim = await server.simulateTransaction(tx);
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+    throw new Error(`Read-only simulation failed: ${JSON.stringify(sim)}`);
+  }
+  return scValToNative(sim.result.retval);
+}
+
+async function fetchLiveContractWasmHash(
+  server: rpc.Server,
+  vaultContract: Contract,
+): Promise<string> {
+  const entriesResp = await server.getLedgerEntries(vaultContract.getFootprint());
+  const entry = entriesResp.entries[0];
+  if (!entry) {
+    throw new Error('Contract instance ledger entry not found on live Testnet RPC');
+  }
+  const ledgerData = entry.val;
+  if (ledgerData.type !== 'contractData') {
+    throw new Error(`Expected contractData ledger entry, got ${ledgerData.type}`);
+  }
+  const scVal = ledgerData.contractData.val;
+  if (scVal.type !== 'scvContractInstance') {
+    throw new Error(`Expected scvContractInstance ScVal, got ${scVal.type}`);
+  }
+  const exec = scVal.instance.executable;
+  if (exec.type !== 'contractExecutableWasm') {
+    throw new Error(`Expected contractExecutableWasm executable, got ${exec.type}`);
+  }
+  const raw = exec.wasmHash;
+  const bytes = raw instanceof Uint8Array ? raw : raw.toXDR();
+  return Buffer.from(bytes).toString('hex').toLowerCase();
 }
 
 describe('apps/indexer opt-in LIVE Stellar Testnet verification (Sub-Milestone 3C.5)', () => {
@@ -396,10 +441,47 @@ describe('apps/indexer opt-in LIVE Stellar Testnet verification (Sub-Milestone 3
         pageLimit: 1,
         maxPagesPerChunk: 10,
       });
+      assert.equal(bf.completed, true);
       assert.equal(bf.insertedEvents, 0); // 100% deduplicated
       assert.ok(bf.chunksProcessed >= 2);
 
-      // Verify exact DB rows & accounting conservation (30M attributed + 5M unattributed - 20M swept = 15M on-chain)
+      // F-05: Retrieve live on-chain Wasm hash, live SAC balance, and live WFlowVault accounting via RPC
+      // (strictly separating expected arithmetic from live observed on-chain state!)
+      const expectedOnChainBalance = 15_000_000n;
+      const expectedOnChainTotalSwept = 20_000_000n;
+      const expectedOnChainTotalRescued = 0n;
+
+      const observedWasmHashHex = await fetchLiveContractWasmHash(server, vaultContract);
+      const observedBalanceRaw = await simulateReadOnly(
+        server,
+        adminKp.publicKey(),
+        sacContract.call('balance', Address.fromString(vaultContractId).toScVal()),
+      );
+      assert.equal(typeof observedBalanceRaw, 'bigint');
+      const observedOnChainBalance = parseI128(observedBalanceRaw as bigint);
+
+      const observedTotalSweptRaw = await simulateReadOnly(
+        server,
+        adminKp.publicKey(),
+        vaultContract.call('total_swept', Address.fromString(xlmSac).toScVal()),
+      );
+      const observedTotalRescuedRaw = await simulateReadOnly(
+        server,
+        adminKp.publicKey(),
+        vaultContract.call('total_rescued', Address.fromString(xlmSac).toScVal()),
+      );
+      assert.equal(typeof observedTotalSweptRaw, 'bigint');
+      assert.equal(typeof observedTotalRescuedRaw, 'bigint');
+      const observedOnChainTotalSwept = parseNonNegativeI128(observedTotalSweptRaw as bigint);
+      const observedOnChainTotalRescued = parseNonNegativeI128(observedTotalRescuedRaw as bigint);
+
+      // Confirm live observations match independent expectations
+      assert.equal(observedWasmHashHex, manifest.expectedWasmSha256);
+      assert.equal(observedOnChainBalance, expectedOnChainBalance);
+      assert.equal(observedOnChainTotalSwept, expectedOnChainTotalSwept);
+      assert.equal(observedOnChainTotalRescued, expectedOnChainTotalRescued);
+
+      // Verify exact DB accounting sums against live observed chain state
       const summary = await getTokenAccountingSummary(pool, vaultId, xlmSac);
       assert.equal(summary.attributedIn, 30_000_000n);
       assert.equal(summary.unattributedIn, 5_000_000n);
@@ -408,7 +490,7 @@ describe('apps/indexer opt-in LIVE Stellar Testnet verification (Sub-Milestone 3
 
       const recon = evaluateReconciliation({
         expectedWasmHash: parseHexSha256(manifest.expectedWasmSha256),
-        observedWasmHash: parseHexSha256(manifest.expectedWasmSha256),
+        observedWasmHash: parseHexSha256(observedWasmHashHex),
         openingBalance: parseI128(0n),
         attributedIn: summary.attributedIn,
         unattributedIn: summary.unattributedIn,
@@ -416,31 +498,131 @@ describe('apps/indexer opt-in LIVE Stellar Testnet verification (Sub-Milestone 3
         sweptOut: summary.sweptOut,
         rescuedOut: summary.rescuedOut,
         clawbackOut: summary.clawbackOut,
-        onChainBalance: parseI128(15_000_000n),
-        onChainTotalSwept: parseNonNegativeI128(20_000_000n),
-        onChainTotalRescued: parseNonNegativeI128(0n),
+        onChainBalance: observedOnChainBalance,
+        onChainTotalSwept: observedOnChainTotalSwept,
+        onChainTotalRescued: observedOnChainTotalRescued,
       });
       assert.equal(recon.status, 'MATCH');
       assert.equal(recon.deltaStroops, 0n);
 
-      const vaultState = await pool.query<{ paused_on_chain: boolean }>(
-        'SELECT paused_on_chain FROM vaults WHERE vault_id = $1',
+      // Direct row-level assertions on persisted chain_events (F-05)
+      const indexedEvents = await pool.query<{
+        event_id: string;
+        event_type: string;
+        ledger: string;
+        tx_hash: string;
+        from_address: string | null;
+        to_address: string | null;
+        amount_stroops: string | null;
+        to_muxed_id: string | null;
+        sweep_id: string | null;
+        sweep_nonce: string | null;
+        token_contract_id: string | null;
+        paused_state: boolean | null;
+      }>(
+        `SELECT event_id, event_type, ledger, tx_hash, from_address, to_address,
+                amount_stroops, to_muxed_id, sweep_id, sweep_nonce, token_contract_id, paused_state
+         FROM chain_events
+         ORDER BY ledger ASC, event_id ASC`,
+      );
+      assert.equal(indexedEvents.rows.length, 5);
+
+      const muxedEvent = indexedEvents.rows.find((r) => r.tx_hash === dep1Res.txHash);
+      assert.ok(muxedEvent, 'Expected persisted muxed transfer event');
+      assert.equal(muxedEvent.event_type, 'transfer');
+      assert.equal(muxedEvent.to_muxed_id, customerMuxedId.toString(10));
+      assert.equal(muxedEvent.amount_stroops, '30000000');
+      assert.equal(muxedEvent.to_address, vaultContractId);
+      assert.equal(muxedEvent.token_contract_id?.trim(), xlmSac);
+
+      const bareEvent = indexedEvents.rows.find((r) => r.tx_hash === dep2Res.txHash);
+      assert.ok(bareEvent, 'Expected persisted bare transfer event');
+      assert.equal(bareEvent.event_type, 'transfer');
+      assert.equal(bareEvent.to_muxed_id, null);
+      assert.equal(bareEvent.amount_stroops, '5000000');
+      assert.equal(bareEvent.to_address, vaultContractId);
+      assert.equal(bareEvent.token_contract_id?.trim(), xlmSac);
+
+      const pauseEvent = indexedEvents.rows.find((r) => r.tx_hash === pauseRes.txHash);
+      assert.ok(pauseEvent, 'Expected persisted wflow_pause(true) event');
+      assert.equal(pauseEvent.event_type, 'wflow_pause');
+      assert.equal(pauseEvent.paused_state, true);
+      assert.equal(pauseEvent.from_address, pauserKp.publicKey());
+
+      const unpauseEvent = indexedEvents.rows.find((r) => r.tx_hash === unpauseRes.txHash);
+      assert.ok(unpauseEvent, 'Expected persisted wflow_pause(false) event');
+      assert.equal(unpauseEvent.event_type, 'wflow_pause');
+      assert.equal(unpauseEvent.paused_state, false);
+      assert.equal(unpauseEvent.from_address, adminKp.publicKey());
+
+      const sweepEvent = indexedEvents.rows.find((r) => r.tx_hash === sweepRes.txHash);
+      assert.ok(sweepEvent, 'Expected persisted wflow_sweep event');
+      assert.equal(sweepEvent.event_type, 'wflow_sweep');
+      assert.equal(sweepEvent.sweep_id, sweepIdHex);
+      assert.equal(sweepEvent.sweep_nonce, '0');
+      assert.equal(sweepEvent.amount_stroops, '20000000');
+      assert.equal(sweepEvent.token_contract_id?.trim(), xlmSac);
+      assert.equal(sweepEvent.to_address, treasuryKp.publicKey());
+
+      // Direct row-level assertions on persisted deposits (F-05)
+      const persistedDeposits = await pool.query<{
+        event_id: string;
+        classification: string;
+        status: string;
+        customer_id: string | null;
+        deposit_address_id: string | null;
+        to_muxed_id: string | null;
+        amount_stroops: string;
+        tx_hash: string;
+      }>(
+        `SELECT event_id, classification, status, customer_id, deposit_address_id,
+                to_muxed_id, amount_stroops, tx_hash
+         FROM deposits
+         ORDER BY ledger ASC, event_id ASC`,
+      );
+      assert.equal(persistedDeposits.rows.length, 2);
+
+      const attributedDep = persistedDeposits.rows.find((d) => d.tx_hash === dep1Res.txHash);
+      assert.ok(attributedDep, 'Expected persisted ATTRIBUTED deposit row');
+      assert.equal(attributedDep.event_id, muxedEvent.event_id);
+      assert.equal(attributedDep.classification, 'ATTRIBUTED');
+      assert.equal(attributedDep.status, 'CONFIRMED');
+      assert.equal(attributedDep.customer_id, customerId);
+      assert.equal(attributedDep.deposit_address_id, depAddrId);
+      assert.equal(attributedDep.to_muxed_id, customerMuxedId.toString(10));
+      assert.equal(attributedDep.amount_stroops, '30000000');
+
+      const quarantinedDep = persistedDeposits.rows.find((d) => d.tx_hash === dep2Res.txHash);
+      assert.ok(quarantinedDep, 'Expected persisted QUARANTINED bare deposit row');
+      assert.equal(quarantinedDep.event_id, bareEvent.event_id);
+      assert.equal(quarantinedDep.classification, 'UNATTRIBUTED_NO_MUXED_ID');
+      assert.equal(quarantinedDep.status, 'QUARANTINED');
+      assert.equal(quarantinedDep.customer_id, null);
+      assert.equal(quarantinedDep.deposit_address_id, null);
+      assert.equal(quarantinedDep.to_muxed_id, null);
+      assert.equal(quarantinedDep.amount_stroops, '5000000');
+
+      // Direct assertions on vault & sweep_batch state
+      const vaultState = await pool.query<{ status: string; paused_on_chain: boolean }>(
+        'SELECT status, paused_on_chain FROM vaults WHERE vault_id = $1',
         [vaultId],
       );
+      assert.equal(vaultState.rows[0]?.status, 'ACTIVE');
       assert.equal(vaultState.rows[0]?.paused_on_chain, false);
 
-      const batchState = await pool.query<{ state: string; vault_event_id: string }>(
-        'SELECT state, vault_event_id FROM sweep_batches WHERE sweep_batch_id = $1',
+      const batchState = await pool.query<{
+        state: string;
+        vault_event_id: string;
+        confirmed_ledger: string;
+      }>(
+        'SELECT state, vault_event_id, confirmed_ledger FROM sweep_batches WHERE sweep_batch_id = $1',
         [sweepBatchId],
       );
       assert.equal(batchState.rows[0]?.state, 'CONFIRMED');
-      assert.ok(batchState.rows[0]?.vault_event_id);
+      assert.equal(batchState.rows[0]?.vault_event_id, sweepEvent.event_id);
+      assert.equal(batchState.rows[0]?.confirmed_ledger, String(sweepRes.ledger));
 
-      const indexedEvents = await pool.query<{ event_id: string; event_type: string; ledger: string; to_muxed_id: string | null }>(
-        'SELECT event_id, event_type, ledger, to_muxed_id FROM chain_events ORDER BY ledger ASC, event_id ASC',
-      );
-
-      console.log('=== LIVE TESTNET 3C.5 INDEXER VERIFICATION EVIDENCE ===');
+      console.log('=== LIVE TESTNET 3C.5 HARDENED INDEXER VERIFICATION EVIDENCE ===');
       console.log(
         JSON.stringify(
           {
@@ -456,7 +638,20 @@ describe('apps/indexer opt-in LIVE Stellar Testnet verification (Sub-Milestone 3
             unpauseTx: unpauseRes,
             sweepTx: sweepRes,
             sweepIdHex,
-            indexedEvents: indexedEvents.rows,
+            liveObservedChainState: {
+              observedWasmHash: observedWasmHashHex,
+              observedOnChainBalance: observedOnChainBalance.toString(10),
+              observedOnChainTotalSwept: observedOnChainTotalSwept.toString(10),
+              observedOnChainTotalRescued: observedOnChainTotalRescued.toString(10),
+            },
+            indexedEvents: indexedEvents.rows.map((r) => ({
+              event_id: r.event_id,
+              event_type: r.event_type,
+              ledger: r.ledger,
+              to_muxed_id: r.to_muxed_id,
+              paused_state: r.paused_state,
+              sweep_nonce: r.sweep_nonce,
+            })),
             reconciliationDelta: recon.deltaStroops.toString(10),
           },
           null,

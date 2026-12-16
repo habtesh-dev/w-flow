@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ForbiddenIndexerEnvError, assertNoSigningKeysInEnv, loadIndexerConfig } from '../src/config.js';
+import {
+  ForbiddenIndexerEnvError,
+  assertNoSigningKeysInEnv,
+  loadIndexerConfig,
+  parseStrictSafeInt,
+  redactRpcUrlForLogging,
+} from '../src/config.js';
+import { parseBackfillCliArgs } from '../../../scripts/backfill-events.js';
 
-describe('apps/indexer config validation & zero-signing-key security guard', () => {
+describe('apps/indexer config validation, URL redaction, backfill CLI & security guard', () => {
   const baseEnv: NodeJS.ProcessEnv = {
     DATABASE_URL: 'postgres://wflow:local@127.0.0.1:5432/wflow_dev',
     PRIMARY_RPC_URL: 'https://soroban-testnet.stellar.org',
@@ -58,7 +65,7 @@ describe('apps/indexer config validation & zero-signing-key security guard', () 
     );
   });
 
-  it('rejects duplicate provider IDs and out-of-range chunk/page limits', () => {
+  it('rejects duplicate provider IDs and invalid/zero/NaN/float/out-of-range numeric env values (F-01)', () => {
     assert.throws(
       () =>
         loadIndexerConfig(
@@ -73,11 +80,74 @@ describe('apps/indexer config validation & zero-signing-key security guard', () 
       /must differ/,
     );
 
-    assert.throws(
-      () => loadIndexerConfig({ ...baseEnv, INDEXER_MAX_SCAN_SPAN_LEDGERS: '50000' }, { loadDotEnv: false }),
+    for (const bad of ['0', '-1', '1.5', 'NaN', 'abc', '', '100px', '50000']) {
+      assert.throws(
+        () => loadIndexerConfig({ ...baseEnv, INDEXER_MAX_SCAN_SPAN_LEDGERS: bad }, { loadDotEnv: false }),
+        `Expected INDEXER_MAX_SCAN_SPAN_LEDGERS="${bad}" to fail`,
+      );
+      assert.throws(
+        () => loadIndexerConfig({ ...baseEnv, INDEXER_PAGE_LIMIT: bad }, { loadDotEnv: false }),
+        `Expected INDEXER_PAGE_LIMIT="${bad}" to fail`,
+      );
+      assert.throws(
+        () => loadIndexerConfig({ ...baseEnv, INDEXER_MAX_PAGES_PER_TICK: bad }, { loadDotEnv: false }),
+        `Expected INDEXER_MAX_PAGES_PER_TICK="${bad}" to fail`,
+      );
+    }
+
+    assert.throws(() => parseStrictSafeInt(Number.NaN, 'test', 1, 100));
+    assert.throws(() => parseStrictSafeInt(Number.POSITIVE_INFINITY, 'test', 1, 100));
+    assert.throws(() => parseStrictSafeInt(1.25, 'test', 1, 100));
+  });
+
+  it('validates backfill CLI numeric inputs & RPC URL strictly (F-01)', () => {
+    const defaults = { maxScanSpanLedgers: 5_000n, pageLimit: 200, maxPagesPerTick: 25 };
+    const baseArgs = [
+      '--vault',
+      'CABMEM3PLRRPYKV2H56J7FIT5OWVHHTAABTILZRLIPEHWUISED34HS3K',
+      '--stream',
+      'SAC_TOKEN:CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      '--from-ledger',
+      '1000',
+      '--to-ledger',
+      '2000',
+    ];
+
+    const ok = parseBackfillCliArgs(
+      [...baseArgs, '--chunk-ledgers', '100', '--page-limit', '50', '--max-pages', '10'],
+      defaults,
     );
-    assert.throws(
-      () => loadIndexerConfig({ ...baseEnv, INDEXER_PAGE_LIMIT: '0' }, { loadDotEnv: false }),
+    assert.equal(ok.chunkLedgers, 100n);
+    assert.equal(ok.pageLimit, 50);
+    assert.equal(ok.maxPagesPerChunk, 10);
+
+    for (const bad of ['0', '-5', 'NaN', 'abc', '2.5', '99999']) {
+      assert.throws(() => parseBackfillCliArgs([...baseArgs, '--page-limit', bad], defaults));
+      assert.throws(() => parseBackfillCliArgs([...baseArgs, '--max-pages', bad], defaults));
+      assert.throws(() => parseBackfillCliArgs([...baseArgs, '--chunk-ledgers', bad], defaults));
+    }
+
+    assert.throws(() => parseBackfillCliArgs([...baseArgs, '--rpc-url', 'ftp://bad.example'], defaults));
+    assert.throws(() => parseBackfillCliArgs([...baseArgs, '--rpc-url', 'not-a-url'], defaults));
+    assert.throws(() =>
+      parseBackfillCliArgs([...baseArgs, '--allow-filter-reset', '--operator-id', 'op1'], defaults),
     );
+  });
+
+  it('redacts RPC URLs to protocol//host so credentials, path tokens, and query keys never leak (F-07)', () => {
+    assert.equal(
+      redactRpcUrlForLogging('https://user:supersecret@rpc.example.com:8443/v2/token-abc?api_key=xyz#frag'),
+      'https://rpc.example.com:8443',
+    );
+    assert.equal(
+      redactRpcUrlForLogging('https://rpc.provider.io/apikey/secret-key-999'),
+      'https://rpc.provider.io',
+    );
+    assert.equal(
+      redactRpcUrlForLogging('http://127.0.0.1:8000/soroban/rpc?token=secret'),
+      'http://127.0.0.1:8000',
+    );
+    assert.equal(redactRpcUrlForLogging('ftp://user:pass@host'), '[REDACTED_NON_HTTP_URL]');
+    assert.equal(redactRpcUrlForLogging('not a valid url'), '[REDACTED_INVALID_URL]');
   });
 });

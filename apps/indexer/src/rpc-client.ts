@@ -363,6 +363,10 @@ export class FailoverRpcManager {
     return this.providers[0]!.providerId;
   }
 
+  get providerCount(): number {
+    return this.providers.length;
+  }
+
   getProviderById(providerId: string): StellarRpcProvider | undefined {
     return this.providers.find((p) => p.providerId === providerId);
   }
@@ -380,7 +384,9 @@ export class FailoverRpcManager {
         if (err instanceof RpcHistoryUnavailableError) {
           throw err;
         }
-        const retryable = err instanceof RpcTransientError || err instanceof RpcProtocolError;
+        // F-04: Retry ONLY transient failures (timeouts, 429, 5xx, transport errors).
+        // Never waste retries on deterministic RpcProtocolError responses (e.g. 4xx / malformed schema).
+        const retryable = err instanceof RpcTransientError;
         if (!retryable || attempt === this.maxRetries) {
           throw err;
         }
@@ -404,27 +410,39 @@ export class FailoverRpcManager {
 
   /**
    * Select a healthy provider (trying Primary first, then Secondary on failure).
+   * Supports excluding providers that already failed getEvents() during the current tick (F-04).
    */
-  async selectHealthyProvider(): Promise<{
+  async selectHealthyProvider(options?: {
+    readonly excludeProviderIds?: ReadonlySet<string>;
+  }): Promise<{
     readonly provider: StellarRpcProvider;
     readonly health: RpcHealthResult;
   }> {
+    const excluded = options?.excludeProviderIds;
+    const candidates = excluded
+      ? this.providers.filter((p) => !excluded.has(p.providerId))
+      : this.providers;
+
+    if (candidates.length === 0) {
+      throw new RpcTransientError('failover', 'All configured RPC providers exhausted');
+    }
+
     let lastErr: unknown;
-    for (let idx = 0; idx < this.providers.length; idx += 1) {
-      const provider = this.providers[idx]!;
+    for (let idx = 0; idx < candidates.length; idx += 1) {
+      const provider = candidates[idx]!;
       try {
         const health = await this.runWithRetries(provider, 'getHealth', (p) => p.getHealth());
         return { provider, health };
       } catch (err) {
         lastErr = err;
-        if (idx + 1 < this.providers.length) {
+        if (idx + 1 < candidates.length) {
           this.logger?.warn(
             {
               failedProviderId: provider.providerId,
-              nextProviderId: this.providers[idx + 1]!.providerId,
+              nextProviderId: candidates[idx + 1]!.providerId,
               err: err instanceof Error ? err.message : String(err),
             },
-            'Primary RPC unavailable; failing over to secondary provider',
+            'RPC provider unavailable; failing over to next configured provider',
           );
         }
       }

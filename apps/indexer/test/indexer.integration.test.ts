@@ -16,6 +16,7 @@ import {
 import {
   CheckpointConflictError,
   type MonitoredStreamDescriptor,
+  authorizeAuditedFilterReset,
   commitIndexedPage,
   createDbPool,
   discoverMonitoredStreams,
@@ -658,6 +659,7 @@ describe('apps/indexer PostgreSQL 16.16 integration, crash-recovery & safety tes
         maxPagesPerChunk: 5,
         filterResetAuth: { operatorId: 'op-habtamu', reason: 'Upgrade filter schema for Milestone 3C' },
       });
+      assert.equal(bfRes.completed, true);
       assert.equal(bfRes.chunksProcessed, 3); // [1005..1006], [1007..1008], [1009..1010]
       assert.equal(bfRes.insertedEvents, 1); // ev3 newly ingested; ev1 & ev2 deduplicated
       assert.equal(bfRes.finalCheckpoint.status, 'RUNNING');
@@ -695,6 +697,341 @@ describe('apps/indexer PostgreSQL 16.16 integration, crash-recovery & safety tes
       assert.equal(vFinal.rows[0]?.paused_on_chain, true); // older ledger 1008 did NOT overwrite ledger 1010!
       assert.equal(vFinal.rows[0]?.status, 'HALTED');
       assert.equal(vFinal.rows[0]?.halt_reason, 'POST_RESTORE_SWEEP_RECONCILIATION_REQUIRED');
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('prevents backfill silent event loss on chunk overflow, exact page-boundary exhaustion, invalid args, and preserves historical last_event_id (F-01, F-08, F-09)', async () => {
+    const ctx = await createIsolatedTestPool();
+    try {
+      // Seed 3 events in chunk [1005..1006] and 1 event in chunk [1007..1008]
+      const ev1 = makeMuxedTransferEvent({ id: '1005-0', ledger: 1005, amount: 1_000_000n, muxedId: 9007199254740999n });
+      const ev2 = makeMuxedTransferEvent({ id: '1005-1', ledger: 1005, amount: 2_000_000n, muxedId: 9007199254740999n });
+      const ev3 = makeMuxedTransferEvent({ id: '1006-0', ledger: 1006, amount: 3_000_000n, muxedId: 9007199254740999n });
+      const ev4 = makeMuxedTransferEvent({ id: '1007-0', ledger: 1007, amount: 4_000_000n, muxedId: 9007199254740999n });
+      const rpc = new InMemoryRpcProvider('archival', 1000n, 1020n, [ev1, ev2, ev3, ev4]);
+      const mgr = new FailoverRpcManager([rpc], { maxTransientRetriesPerProvider: 0 });
+
+      // Invalid numeric inputs MUST fail immediately
+      for (const badArgs of [
+        { pageLimit: 0, maxPagesPerChunk: 5, chunkLedgers: 2n },
+        { pageLimit: Number.NaN, maxPagesPerChunk: 5, chunkLedgers: 2n },
+        { pageLimit: 1.5, maxPagesPerChunk: 5, chunkLedgers: 2n },
+        { pageLimit: 2, maxPagesPerChunk: 0, chunkLedgers: 2n },
+        { pageLimit: 2, maxPagesPerChunk: Number.NaN, chunkLedgers: 2n },
+        { pageLimit: 2, maxPagesPerChunk: 5, chunkLedgers: 0n },
+      ]) {
+        await assert.rejects(() =>
+          backfillStreamRange(ctx.pool, mgr, {
+            stream: ctx.sacStream,
+            fromLedger: parseLedgerSeq('1005'),
+            toLedger: parseLedgerSeq('1008'),
+            ...badArgs,
+          }),
+        );
+      }
+
+      // Overflow: chunk [1005..1006] has 3 events; pageLimit=1, maxPagesPerChunk=2 -> MUST stop incomplete!
+      const overflowRes = await backfillStreamRange(ctx.pool, mgr, {
+        stream: ctx.sacStream,
+        fromLedger: parseLedgerSeq('1005'),
+        toLedger: parseLedgerSeq('1008'),
+        chunkLedgers: 2n,
+        pageLimit: 1,
+        maxPagesPerChunk: 2,
+      });
+      assert.equal(overflowRes.completed, false);
+      assert.equal(overflowRes.chunksProcessed, 0);
+      assert.equal(overflowRes.finalCheckpoint.status, 'BACKFILLING'); // NEVER transitions to RUNNING!
+      assert.equal(overflowRes.incompleteChunk?.chunkStart, 1005n);
+      assert.equal(overflowRes.incompleteChunk?.chunkEndInclusive, 1006n);
+      assert.equal(overflowRes.incompleteChunk?.pagesProcessedInChunk, 2);
+      // Chunk [1007..1008] (ev4) MUST NOT have been skipped/started yet
+      const ev4Check = await ctx.pool.query("SELECT COUNT(*)::text AS c FROM chain_events WHERE event_id = '1007-0'");
+      assert.equal(ev4Check.rows[0]?.['c'], '0');
+
+      // Exact page-boundary exhaustion: chunk [1005..1005] has EXACTLY 2 events (ev1, ev2).
+      // With pageLimit=2, maxPagesPerChunk=1 -> page 0 returns 2 === pageLimit, CANNOT positively confirm exhaustion!
+      const boundaryIncomplete = await backfillStreamRange(ctx.pool, mgr, {
+        stream: ctx.sacStream,
+        fromLedger: parseLedgerSeq('1005'),
+        toLedger: parseLedgerSeq('1005'),
+        chunkLedgers: 1n,
+        pageLimit: 2,
+        maxPagesPerChunk: 1,
+      });
+      assert.equal(boundaryIncomplete.completed, false);
+      assert.equal(boundaryIncomplete.finalCheckpoint.status, 'BACKFILLING');
+
+      // With pageLimit=2, maxPagesPerChunk=2 -> page 1 confirms exhaustion (0 events / endLedger) -> completed: true!
+      const boundaryComplete = await backfillStreamRange(ctx.pool, mgr, {
+        stream: ctx.sacStream,
+        fromLedger: parseLedgerSeq('1005'),
+        toLedger: parseLedgerSeq('1005'),
+        chunkLedgers: 1n,
+        pageLimit: 2,
+        maxPagesPerChunk: 2,
+      });
+      assert.equal(boundaryComplete.completed, true);
+      assert.equal(boundaryComplete.finalCheckpoint.status, 'RUNNING');
+
+      // Complete full range [1005..1008] with sufficient maxPagesPerChunk -> all 4 events ingested, 0 lost
+      const fullRes = await backfillStreamRange(ctx.pool, mgr, {
+        stream: ctx.sacStream,
+        fromLedger: parseLedgerSeq('1005'),
+        toLedger: parseLedgerSeq('1008'),
+        chunkLedgers: 2n,
+        pageLimit: 1,
+        maxPagesPerChunk: 10,
+      });
+      assert.equal(fullRes.completed, true);
+      assert.equal(fullRes.finalCheckpoint.status, 'RUNNING');
+      assert.equal(fullRes.finalCheckpoint.lastProcessedLedger, 1008n); // scanned inclusive through toLedger=1008
+      assert.equal(fullRes.finalCheckpoint.lastEventId, '1007-0');
+      const totalEvs = await ctx.pool.query('SELECT COUNT(*)::text AS c FROM chain_events');
+      assert.equal(totalEvs.rows[0]?.['c'], '4');
+
+      // F-09: Historical backfill of earlier range [1005..1005] MUST preserve both lastProcessedLedger AND lastEventId!
+      const histRes = await backfillStreamRange(ctx.pool, mgr, {
+        stream: ctx.sacStream,
+        fromLedger: parseLedgerSeq('1005'),
+        toLedger: parseLedgerSeq('1005'),
+        chunkLedgers: 1n,
+        pageLimit: 10,
+        maxPagesPerChunk: 5,
+      });
+      assert.equal(histRes.completed, true);
+      assert.equal(histRes.finalCheckpoint.lastProcessedLedger, 1008n);
+      assert.equal(histRes.finalCheckpoint.lastEventId, '1007-0'); // NOT overwritten with 1005-1!
+
+      // F-08: authorizeAuditedFilterReset negative rejection checks (checkpoint untouched)
+      const client = await ctx.pool.connect();
+      try {
+        await assert.rejects(
+          () =>
+            authorizeAuditedFilterReset(client, {
+              stream: ctx.sacStream,
+              operatorId: '   ',
+              reason: 'valid reason',
+              fromLedger: parseLedgerSeq('1005'),
+              toLedger: parseLedgerSeq('1008'),
+            }),
+          /operatorId is required/,
+        );
+        await assert.rejects(
+          () =>
+            authorizeAuditedFilterReset(client, {
+              stream: ctx.sacStream,
+              operatorId: 'op-1',
+              reason: '',
+              fromLedger: parseLedgerSeq('1005'),
+              toLedger: parseLedgerSeq('1008'),
+            }),
+          /reason is required/,
+        );
+        await assert.rejects(
+          () =>
+            authorizeAuditedFilterReset(client, {
+              stream: ctx.sacStream,
+              operatorId: 'op-1',
+              reason: 'bad range',
+              fromLedger: parseLedgerSeq('1008'),
+              toLedger: parseLedgerSeq('1007'),
+            }),
+          /toLedger must be >= fromLedger/,
+        );
+        await assert.rejects(
+          () =>
+            authorizeAuditedFilterReset(client, {
+              stream: ctx.sacStream,
+              operatorId: 'op-1',
+              reason: 'attempts to skip ahead',
+              fromLedger: parseLedgerSeq('1009'), // > persisted 1008!
+              toLedger: parseLedgerSeq('1010'),
+            }),
+          /refusing to skip ledgers/,
+        );
+      } finally {
+        client.release();
+      }
+      const cpAfterRejects = await getStreamCheckpoint(ctx.pool, ctx.sacStream);
+      assert.equal(cpAfterRejects?.status, 'RUNNING');
+      assert.equal(cpAfterRejects?.lastProcessedLedger, 1008n);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('fails over to Secondary when Primary passes getHealth() but fails getEvents(), and leaves checkpoint untouched when both fail (F-04)', async () => {
+    const ctx = await createIsolatedTestPool();
+    try {
+      const ev1 = makeMuxedTransferEvent({ id: '1002-0', ledger: 1002, amount: 7_000_000n, muxedId: 9007199254740999n });
+      const primary = new InMemoryRpcProvider('primary', 900n, 1010n, [ev1]);
+      const secondary = new InMemoryRpcProvider('secondary', 900n, 1010n, [ev1]);
+
+      // Primary passes getHealth() cleanly, but fails getEvents() with RpcTransientError
+      primary.failEventsWith = new RpcTransientError('primary', '503 on getEvents');
+      const mgr = new FailoverRpcManager([primary, secondary], { maxTransientRetriesPerProvider: 0 });
+
+      const res = await pollSingleStream(ctx.pool, mgr, ctx.sacStream, {
+        pageLimit: 10,
+        maxPagesPerTick: 5,
+        maxScanSpanLedgers: 500n,
+      });
+      assert.equal(res.outcome, 'POLLED');
+      assert.equal(res.providerId, 'secondary');
+      assert.equal(res.insertedEvents, 1);
+      assert.equal(res.insertedDeposits, 1);
+      assert.equal(res.checkpoint?.rpcProviderId, 'secondary');
+      assert.equal(res.checkpoint?.lastProcessedLedger, 1002n);
+
+      // Now BOTH Primary and Secondary pass getHealth() but fail getEvents() -> throws, checkpoint UNCHANGED
+      primary.failEventsWith = new RpcProtocolError('primary', 'malformed getEvents');
+      secondary.failEventsWith = new RpcTransientError('secondary', 'timeout on getEvents');
+      await assert.rejects(
+        () =>
+          pollSingleStream(ctx.pool, mgr, ctx.sacStream, {
+            pageLimit: 10,
+            maxPagesPerTick: 5,
+            maxScanSpanLedgers: 500n,
+          }),
+        RpcTransientError,
+      );
+
+      const cpAfterBothFail = await getStreamCheckpoint(ctx.pool, ctx.sacStream);
+      assert.equal(cpAfterBothFail?.lastProcessedLedger, 1002n);
+      assert.equal(cpAfterBothFail?.rpcProviderId, 'secondary');
+      assert.equal(cpAfterBothFail?.status, 'RUNNING');
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it('enforces vault_id and attribute parity on sweep_id match and same-ledger deterministic pause ordering (F-06, F-09)', async () => {
+    const ctx = await createIsolatedTestPool();
+    try {
+      // Seed a deposit and local SUBMITTED batch on Vault 1
+      const depEv = makeMuxedTransferEvent({ id: '1001-0', ledger: 1001, amount: 25_000_000n, muxedId: 9007199254740999n });
+      await pollSingleStream(ctx.pool, new FailoverRpcManager([new InMemoryRpcProvider('primary', 900n, 1010n, [depEv])]), ctx.sacStream, {
+        pageLimit: 10,
+        maxPagesPerTick: 5,
+        maxScanSpanLedgers: 500n,
+      });
+      const depId = (await ctx.pool.query<{ deposit_id: string }>('SELECT deposit_id FROM deposits')).rows[0]!.deposit_id;
+
+      const batchId = crypto.randomUUID();
+      const sweepId = deriveSweepId({ vaultContractId: VAULT_C, expectedNonce: 0n, sweepBatchId: batchId });
+      await ctx.pool.query(
+        `INSERT INTO sweep_batches (
+           sweep_batch_id, vault_id, sac_contract_id, destination_address,
+           expected_nonce, sweep_id, amount_stroops, is_rescue, state, tx_hash
+         ) VALUES ($1, $2, $3, $4, 0, $5, 25000000, FALSE, 'SUBMITTED', $6)`,
+        [batchId, ctx.vaultId, SAC_C, ADMIN_G, sweepId, 'aa'.repeat(32)],
+      );
+      await ctx.pool.query(
+        `UPDATE deposits SET status = 'SWEEP_QUEUED', sweep_batch_id = $1 WHERE deposit_id = $2`,
+        [batchId, depId],
+      );
+
+      // 1. Mismatched-attribute event: same sweep_id on same vault, but DIFFERENT amount (20M vs 25M)!
+      const mismatchEv = makeVaultActionEvent({
+        id: '1005-0',
+        ledger: 1005,
+        eventType: 'wflow_sweep',
+        sweepId,
+        nonce: 0n,
+        amount: 20_000_000n, // MISMATCH!
+      });
+      await pollSingleStream(
+        ctx.pool,
+        new FailoverRpcManager([new InMemoryRpcProvider('primary', 900n, 1010n, [mismatchEv])]),
+        ctx.vaultStream,
+        { pageLimit: 10, maxPagesPerTick: 5, maxScanSpanLedgers: 500n },
+      );
+
+      const batchAfterMismatch = await ctx.pool.query<{ state: string; error_code: string }>(
+        'SELECT state, error_code FROM sweep_batches WHERE sweep_batch_id = $1',
+        [batchId],
+      );
+      assert.equal(batchAfterMismatch.rows[0]?.state, 'RECONCILIATION_REQUIRED');
+      assert.equal(batchAfterMismatch.rows[0]?.error_code, 'SWEEP_EVENT_ATTRIBUTE_MISMATCH');
+
+      const depAfterMismatch = await ctx.pool.query<{ status: string }>(
+        'SELECT status FROM deposits WHERE deposit_id = $1',
+        [depId],
+      );
+      assert.equal(depAfterMismatch.rows[0]?.status, 'SWEEP_QUEUED'); // NOT prematurely SWEPT!
+
+      const vault1AfterMismatch = await ctx.pool.query<{ status: string; halt_reason: string }>(
+        'SELECT status, halt_reason FROM vaults WHERE vault_id = $1',
+        [ctx.vaultId],
+      );
+      assert.equal(vault1AfterMismatch.rows[0]?.status, 'HALTED');
+      assert.equal(vault1AfterMismatch.rows[0]?.halt_reason, 'SWEEP_ATTRIBUTE_MISMATCH_RECONCILIATION_REQUIRED');
+
+      // 2. Cross-vault sweep_id collision: Vault 2 emits event carrying Vault 1's sweep_id!
+      const vault2Id = crypto.randomUUID();
+      const vault2C = parseContractId('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA');
+      await ctx.pool.query(
+        `INSERT INTO vaults (
+           vault_id, network_passphrase, contract_id, expected_wasm_hash,
+           status, admin_address, sweeper_address, pauser_address, opening_ledger
+         ) VALUES ($1, $2, $3, $4, 'ACTIVE', $5, $5, $5, 1000)`,
+        [vault2Id, TESTNET, vault2C, WASM_HASH, ADMIN_G],
+      );
+      const streams2 = await discoverMonitoredStreams(ctx.pool);
+      const vault2Stream = streams2.find((s) => s.vaultId === vault2Id && s.streamKind === 'VAULT_CONTRACT')!;
+
+      const crossVaultEv: RawRpcEventInput = {
+        ...makeVaultActionEvent({
+          id: '1006-0',
+          ledger: 1006,
+          eventType: 'wflow_sweep',
+          sweepId, // Vault 1's sweep_id!
+          nonce: 0n,
+          amount: 25_000_000n,
+        }),
+        contractId: vault2C,
+      };
+      await pollSingleStream(
+        ctx.pool,
+        new FailoverRpcManager([new InMemoryRpcProvider('primary', 900n, 1010n, [crossVaultEv])]),
+        vault2Stream,
+        { pageLimit: 10, maxPagesPerTick: 5, maxScanSpanLedgers: 500n },
+      );
+
+      // Vault 1's batch MUST remain untouched (still RECONCILIATION_REQUIRED, NOT CONFIRMED!)
+      const batch1AfterCross = await ctx.pool.query<{ state: string }>(
+        'SELECT state FROM sweep_batches WHERE sweep_batch_id = $1',
+        [batchId],
+      );
+      assert.equal(batch1AfterCross.rows[0]?.state, 'RECONCILIATION_REQUIRED');
+
+      // Vault 2 MUST halt with CROSS_VAULT_SWEEP_ID_COLLISION
+      const vault2AfterCross = await ctx.pool.query<{ status: string; halt_reason: string }>(
+        'SELECT status, halt_reason FROM vaults WHERE vault_id = $1',
+        [vault2Id],
+      );
+      assert.equal(vault2AfterCross.rows[0]?.status, 'HALTED');
+      assert.equal(vault2AfterCross.rows[0]?.halt_reason, 'CROSS_VAULT_SWEEP_ID_COLLISION');
+
+      // 3. F-09: Same-ledger deterministic wflow_pause ordering via (ledger, event_id)
+      const pauseSameLedgerNewer = makePauseEvent({ id: '0000001010-0000000001', ledger: 1010, paused: true });
+      const pauseSameLedgerOlder = makePauseEvent({ id: '0000001010-0000000000', ledger: 1010, paused: false });
+      await pollSingleStream(
+        ctx.pool,
+        new FailoverRpcManager([
+          new InMemoryRpcProvider('primary', 900n, 1015n, [pauseSameLedgerNewer, pauseSameLedgerOlder]),
+        ]),
+        ctx.vaultStream,
+        { pageLimit: 10, maxPagesPerTick: 5, maxScanSpanLedgers: 500n },
+      );
+      const pauseCheck = await ctx.pool.query<{ paused_on_chain: boolean }>(
+        'SELECT paused_on_chain FROM vaults WHERE vault_id = $1',
+        [ctx.vaultId],
+      );
+      assert.equal(pauseCheck.rows[0]?.paused_on_chain, true);
     } finally {
       await ctx.cleanup();
     }

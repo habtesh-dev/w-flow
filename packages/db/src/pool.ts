@@ -79,6 +79,10 @@ export interface AdvisoryLockResult<T> {
 /**
  * Acquire a session-scoped PostgreSQL advisory lock on a single checked-out PoolClient
  * and guarantee unlock before releasing the connection back to the pool.
+ *
+ * If pg_advisory_unlock fails or returns false, destroys the underlying PoolClient session
+ * via client.release(err) so a locked backend can NEVER return to the idle pool.
+ * Preserves the primary operation error if both fn() and unlock fail.
  */
 export async function withTryAdvisoryLock<T>(
   pool: Pool,
@@ -87,6 +91,7 @@ export async function withTryAdvisoryLock<T>(
 ): Promise<AdvisoryLockResult<T>> {
   const client = await pool.connect();
   let acquired = false;
+  let hasPrimaryError = false;
   try {
     const lockRes = await client.query<{ acquired: boolean }>(
       'SELECT pg_try_advisory_lock($1::bigint) AS acquired',
@@ -98,14 +103,29 @@ export async function withTryAdvisoryLock<T>(
     }
     const result = await fn(client);
     return { acquired: true, result };
+  } catch (err) {
+    hasPrimaryError = true;
+    throw err;
   } finally {
+    let unlockError: Error | undefined;
     if (acquired) {
       try {
-        await client.query('SELECT pg_advisory_unlock($1::bigint)', [lockKey.toString(10)]);
-      } catch {
-        // Session termination automatically releases advisory locks if socket died
+        const unlockRes = await client.query<{ unlocked: boolean }>(
+          'SELECT pg_advisory_unlock($1::bigint) AS unlocked',
+          [lockKey.toString(10)],
+        );
+        if (unlockRes.rows[0]?.unlocked !== true) {
+          unlockError = new Error(
+            `pg_advisory_unlock(${lockKey.toString(10)}) returned false; destroying pooled session`,
+          );
+        }
+      } catch (err) {
+        unlockError = err instanceof Error ? err : new Error(String(err));
       }
     }
-    client.release();
+    client.release(unlockError);
+    if (unlockError && !hasPrimaryError) {
+      throw unlockError;
+    }
   }
 }

@@ -188,4 +188,46 @@ describe('apps/indexer strict JSON-RPC client & Primary/Secondary failover (Requ
     });
     await assert.rejects(() => provider.getHealth(), RpcTransientError);
   });
+
+  it('does NOT retry deterministic RpcProtocolError responses and supports excluding failed providers (F-04)', async () => {
+    let primaryHits = 0;
+    primarySrv.setHandler((_body, res) => {
+      primaryHits += 1;
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end('Bad Request');
+    });
+    secondarySrv.setHandler((_body, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { status: 'healthy', oldestLedger: 100, latestLedger: 500 },
+        }),
+      );
+    });
+
+    const primary = new JsonRpcStellarProvider({ providerId: 'primary', url: primarySrv.url, timeoutMs: 2_000 });
+    const secondary = new JsonRpcStellarProvider({ providerId: 'secondary', url: secondarySrv.url, timeoutMs: 2_000 });
+    const mgr = new FailoverRpcManager([primary, secondary], {
+      maxTransientRetriesPerProvider: 3,
+      baseBackoffMs: 5,
+      sleepFn: async () => {},
+    });
+
+    await assert.rejects(
+      () => mgr.getEventsFromProvider(primary, { filters: [], startLedger: parseLedgerSeq('100'), limit: 10 }),
+      RpcProtocolError,
+    );
+    // Must execute ONLY 1 attempt — zero wasted retries on deterministic HTTP 400 RpcProtocolError!
+    assert.equal(primaryHits, 1);
+
+    const excluded = await mgr.selectHealthyProvider({ excludeProviderIds: new Set(['primary']) });
+    assert.equal(excluded.provider.providerId, 'secondary');
+
+    await assert.rejects(
+      () => mgr.selectHealthyProvider({ excludeProviderIds: new Set(['primary', 'secondary']) }),
+      RpcTransientError,
+    );
+  });
 });

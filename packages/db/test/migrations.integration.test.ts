@@ -212,5 +212,31 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
     const reacquired = await withTryAdvisoryLock(testPool, lockKey, async () => 'reacquired-ok');
     assert.equal(reacquired.acquired, true);
     assert.equal(reacquired.result, 'reacquired-ok');
+
+    // F-02: If fn leaves the session in an aborted transaction (causing pg_advisory_unlock to fail),
+    // withTryAdvisoryLock MUST destroy that pooled backend session and preserve the primary error,
+    // allowing an immediate re-acquisition on a fresh PostgreSQL session.
+    const lockKey2 = 9_111_222_333_444_556n;
+    await assert.rejects(
+      () =>
+        withTryAdvisoryLock(testPool, lockKey2, async (client) => {
+          await client.query('BEGIN');
+          try {
+            await client.query('SELECT * FROM nonexistent_table_for_f02_test');
+          } catch {
+            // Intentionally leave transaction in aborted state (25P02) without ROLLBACK
+            throw new Error('PRIMARY_ABORTED_TX_ERROR');
+          }
+        }),
+      /PRIMARY_ABORTED_TX_ERROR/,
+    );
+
+    const reacquiredAfterDestroy = await withTryAdvisoryLock(
+      testPool,
+      lockKey2,
+      async () => 'fresh-session-acquired',
+    );
+    assert.equal(reacquiredAfterDestroy.acquired, true);
+    assert.equal(reacquiredAfterDestroy.result, 'fresh-session-acquired');
   });
 });
