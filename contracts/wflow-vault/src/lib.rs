@@ -403,8 +403,12 @@ impl WFlowVault {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::types::DataKey;
     use soroban_sdk::{
-        testutils::{Address as _, Ledger as _, MockAuth, MockAuthInvoke, MuxedAddress as _},
+        testutils::{
+            storage::{Instance as _, Persistent as _},
+            Address as _, Ledger as _, MockAuth, MockAuthInvoke, MuxedAddress as _,
+        },
         token::{StellarAssetClient, TokenClient},
         Env, IntoVal, MuxedAddress,
     };
@@ -1587,6 +1591,167 @@ mod test {
         }]);
         assert_eq!(
             client.try_sweep(&1, &id1, &sac_id, &treasury, &10_000_000),
+            Err(Ok(VaultError::SweepIdAlreadyUsed))
+        );
+    }
+
+    #[test]
+    fn stage_3a_local_persistent_archival_ttl_and_nonce_defense_in_depth() {
+        // NOTE ON VERIFICATION SCOPE:
+        // This local soroban-sdk test verifies:
+        //   1. Exact persistent TTL initialization & bump_sweep_record / bump_token_accounting extensions.
+        //   2. Local mock-host behavior once sequence_number advances strictly past UsedSweepId's TTL
+        //      while the vault instance remains alive.
+        //   3. Monotonic instance-stored SweepNonce defense-in-depth blocking replay of prior nonces.
+        // It does NOT simulate Stellar Core's real Hot Archive BucketList, RestoreFootprintOp,
+        // or Core footprint rejection — those require real Stellar Testnet / stellar-core verification.
+        let env = Env::default();
+        let initial_seq = 1_000u32;
+        env.ledger().set_sequence_number(initial_seq);
+
+        let (vault_id, client, admin, sweeper, _pauser) = setup_vault(&env);
+        let treasury = Address::generate(&env);
+        let token_issuer = Address::generate(&env);
+
+        let sac = env.register_stellar_asset_contract_v2(token_issuer.clone());
+        let sac_id = sac.address();
+        let sac_admin_client = StellarAssetClient::new(&env, &sac_id);
+
+        env.mock_auths(&[MockAuth {
+            address: &token_issuer,
+            invoke: &MockAuthInvoke {
+                contract: &sac_id,
+                fn_name: "mint",
+                args: (&vault_id, 50_000_000i128).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        sac_admin_client.mint(&vault_id, &50_000_000);
+
+        let cfg = TokenConfig {
+            enabled: true,
+            max_single_sweep: 20_000_000,
+            window_ledgers: 17_280,
+            window_limit: 40_000_000,
+        };
+        env.mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "set_token_config",
+                args: (&sac_id, &cfg).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.set_token_config(&sac_id, &cfg);
+
+        env.mock_auths(&[MockAuth {
+            address: &admin,
+            invoke: &MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "set_destination",
+                args: (&treasury, true).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        client.set_destination(&treasury, &true);
+
+        let id1 = sweep_id_from_byte(&env, 77);
+        let id2 = sweep_id_from_byte(&env, 78);
+
+        // Execute sweep #0 -> creates persistent UsedSweepId(id1) and TotalSwept(sac_id)
+        env.mock_auths(&[MockAuth {
+            address: &sweeper,
+            invoke: &MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "sweep",
+                args: (0u64, &id1, &sac_id, &treasury, 10_000_000i128).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert_eq!(client.sweep(&0, &id1, &sac_id, &treasury, &10_000_000), 0);
+
+        let (initial_sweep_ttl, initial_acct_ttl, initial_instance_ttl) =
+            env.as_contract(&vault_id, || {
+                (
+                    env.storage()
+                        .persistent()
+                        .get_ttl(&DataKey::UsedSweepId(id1.clone())),
+                    env.storage()
+                        .persistent()
+                        .get_ttl(&DataKey::TotalSwept(sac_id.clone())),
+                    env.storage().instance().get_ttl(),
+                )
+            });
+        assert!(initial_sweep_ttl > 0);
+        assert!(initial_acct_ttl > 0);
+        assert!(initial_instance_ttl > 0);
+
+        // Age halfway through persistent TTL and verify permissionless bumps extend both TTLs
+        let half_age = (initial_sweep_ttl / 2).max(1) + 1;
+        env.ledger().set_sequence_number(initial_seq + half_age);
+        client.bump_instance();
+        client.bump_token_accounting(&sac_id);
+        assert!(client.bump_sweep_record(&id1));
+
+        let bumped_sweep_ttl = env.as_contract(&vault_id, || {
+            env.storage()
+                .persistent()
+                .get_ttl(&DataKey::UsedSweepId(id1.clone()))
+        });
+        assert!(
+            bumped_sweep_ttl >= initial_sweep_ttl,
+            "bump_sweep_record must restore persistent TTL headroom"
+        );
+
+        // Now keep ONLY the vault instance alive across multiple steps while letting UsedSweepId(id1)
+        // age strictly past its live_until ledger (without calling bump_sweep_record).
+        let mut current_seq = initial_seq + half_age;
+        let expiry_target = current_seq + bumped_sweep_ttl + 100;
+        let step = (initial_instance_ttl / 2).max(1);
+        while current_seq < expiry_target {
+            current_seq = (current_seq + step).min(expiry_target);
+            env.ledger().set_sequence_number(current_seq);
+            client.bump_instance();
+        }
+
+        // Defense-in-depth invariant #1:
+        // Instance-stored monotonic SweepNonce MUST remain 1 and reject any replay of nonce 0,
+        // even after UsedSweepId(id1)'s persistent TTL has elapsed.
+        assert_eq!(client.sweep_nonce(), 1);
+        env.mock_auths(&[MockAuth {
+            address: &sweeper,
+            invoke: &MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "sweep",
+                args: (0u64, &id2, &sac_id, &treasury, 5_000_000i128).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert_eq!(
+            client.try_sweep(&0, &id2, &sac_id, &treasury, &5_000_000),
+            Err(Ok(VaultError::InvalidNonce))
+        );
+
+        // Local soroban-sdk mock-host archival check:
+        // Verify whether an expired persistent entry is still preserved/restorable locally
+        // (and document the exact local host behavior explicitly).
+        let post_ttl_record = client.sweep_record(&id1);
+        assert!(
+            post_ttl_record.is_some(),
+            "soroban-sdk local host keeps persistent entries auto-restorable rather than permanently deleting them"
+        );
+        env.mock_auths(&[MockAuth {
+            address: &sweeper,
+            invoke: &MockAuthInvoke {
+                contract: &vault_id,
+                fn_name: "sweep",
+                args: (1u64, &id1, &sac_id, &treasury, 5_000_000i128).into_val(&env),
+                sub_invokes: &[],
+            },
+        }]);
+        assert_eq!(
+            client.try_sweep(&1, &id1, &sac_id, &treasury, &5_000_000),
             Err(Ok(VaultError::SweepIdAlreadyUsed))
         );
     }

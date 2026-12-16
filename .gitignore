@@ -1,5 +1,7 @@
 # Dependencies & build artifacts
 node_modules/
+dist/
+*.tsbuildinfo
 target/
 .stellar/
 test_snapshots/
@@ -7,6 +9,7 @@ test_snapshots/
 # Secrets & local environment files
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 *secret*
