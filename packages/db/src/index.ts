@@ -3,3 +3,4 @@ export * from './env.js';
 export * from './pool.js';
 export * from './migrator.js';
 export * from './indexer-repo.js';
+export * from './settler-repo.js';

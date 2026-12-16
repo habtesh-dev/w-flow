@@ -5,9 +5,11 @@ import {
   MAX_U64,
   buildSacTokenEventFilter,
   canonicalizeJson,
+  computeBatchMembershipHash,
   computeFilterFingerprint,
   computeRequestHash,
   deriveDepositId,
+  deriveSignerAccountLockKey,
   deriveStreamLockKey,
   deriveSweepId,
   deriveVaultSettlerLockKey,
@@ -86,12 +88,50 @@ describe('packages/core deterministic identifiers & advisory lock keys', () => {
     const settlerLock = deriveVaultSettlerLockKey('vault-1');
     const sacLock = deriveStreamLockKey('vault-1', 'SAC_TOKEN', SAC_C);
     const vaultLock = deriveStreamLockKey('vault-1', 'VAULT_CONTRACT', VAULT_C);
+    const signerLock = deriveSignerAccountLockKey(
+      'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7',
+    );
 
-    for (const key of [settlerLock, sacLock, vaultLock]) {
+    for (const key of [settlerLock, sacLock, vaultLock, signerLock]) {
       assert.ok(key >= MIN_INT64 && key <= MAX_INT64);
       assert.notEqual(key, MIGRATION_LOCK_KEY);
     }
     assert.notEqual(settlerLock, sacLock);
     assert.notEqual(sacLock, vaultLock);
+    assert.notEqual(signerLock, settlerLock);
+    assert.notEqual(signerLock, vaultLock);
+  });
+
+  it('computes order-independent deterministic batch membership hashes and rejects invalid inputs (S-2)', () => {
+    const h1 = computeBatchMembershipHash([
+      { depositId: 'dep-2', amountStroops: 200n },
+      { depositId: 'dep-1', amountStroops: 100n },
+    ]);
+    const h2 = computeBatchMembershipHash([
+      { depositId: 'dep-1', amountStroops: 100n },
+      { depositId: 'dep-2', amountStroops: 200n },
+    ]);
+    const hChanged = computeBatchMembershipHash([
+      { depositId: 'dep-1', amountStroops: 101n },
+      { depositId: 'dep-2', amountStroops: 200n },
+    ]);
+
+    assert.equal(h1, h2);
+    assert.match(h1, /^[0-9a-f]{64}$/);
+    assert.notEqual(h1, hChanged);
+
+    assert.throws(() => computeBatchMembershipHash([]), InvariantViolationError);
+    assert.throws(
+      () =>
+        computeBatchMembershipHash([
+          { depositId: 'dep-1', amountStroops: 100n },
+          { depositId: 'dep-1', amountStroops: 100n },
+        ]),
+      InvariantViolationError,
+    );
+    assert.throws(
+      () => computeBatchMembershipHash([{ depositId: 'dep-1', amountStroops: 0n }]),
+      RangeError,
+    );
   });
 });

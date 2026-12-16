@@ -197,5 +197,52 @@ describe('packages/core Deposit & SweepBatch state machines', () => {
         matchingSweepIdOnChain: false,
       }),
     );
+
+    // Approved Refinement G-2: Consensus-finalized FAILED tx -> FAILED_RETRYABLE allowed ONLY when
+    // onChainNonce === expectedNonce, sweepRecordState === CLEAN_NONE, and zero archival/RPC error
+    assert.doesNotThrow(() =>
+      assertSweepBatchTransition('RECONCILIATION_REQUIRED', 'FAILED_RETRYABLE', {
+        txStatus: 'FAILED',
+        expectedNonce: parseU64('5'),
+        onChainNonce: parseU64('5'),
+        sweepRecordState: 'CLEAN_NONE',
+        archivalOrRpcError: false,
+      }),
+    );
+
+    // G-2 negative checks: finalized FAILED tx with changed nonce (#14), FOUND record (#15), or archival error MUST throw!
+    assert.throws(
+      () =>
+        assertSweepBatchTransition('RECONCILIATION_REQUIRED', 'FAILED_RETRYABLE', {
+          txStatus: 'FAILED',
+          expectedNonce: parseU64('5'),
+          onChainNonce: parseU64('6'),
+          sweepRecordState: 'CLEAN_NONE',
+          archivalOrRpcError: false,
+        }),
+      InvalidStateTransitionError,
+    );
+    assert.throws(
+      () =>
+        assertSweepBatchTransition('RECONCILIATION_REQUIRED', 'FAILED_RETRYABLE', {
+          txStatus: 'FAILED',
+          expectedNonce: parseU64('5'),
+          onChainNonce: parseU64('5'),
+          sweepRecordState: 'FOUND',
+          archivalOrRpcError: false,
+        }),
+      InvalidStateTransitionError,
+    );
+    assert.throws(
+      () =>
+        assertSweepBatchTransition('RECONCILIATION_REQUIRED', 'FAILED_RETRYABLE', {
+          txStatus: 'FAILED',
+          expectedNonce: parseU64('5'),
+          onChainNonce: parseU64('5'),
+          sweepRecordState: 'ARCHIVAL_OR_RPC_ERROR',
+          archivalOrRpcError: true,
+        }),
+      InvalidStateTransitionError,
+    );
   });
 });

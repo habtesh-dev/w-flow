@@ -272,9 +272,29 @@ export function assertSweepBatchTransition(
         { from, to, sweepRecordState: ctx.sweepRecordState },
       );
     }
+    if (
+      ctx.expectedNonce === undefined ||
+      ctx.expectedNonce === null ||
+      ctx.onChainNonce === undefined ||
+      ctx.onChainNonce === null ||
+      ctx.onChainNonce !== ctx.expectedNonce
+    ) {
+      throw new InvalidStateTransitionError(
+        'RECONCILIATION_REQUIRED -> FAILED_RETRYABLE requires onChainNonce === expectedNonce',
+        { from, to },
+      );
+    }
+    // Approved Refinement G-2:
+    // - Finalized on-chain FAILED tx: consensus-finalized non-execution (source seq consumed,
+    //   contract state atomically rolled back), STILL requiring unchanged onChainNonce + CLEAN_NONE
+    //   (catches #14 InvalidNonce / #15 SweepIdAlreadyUsed where another tx won).
+    // - NOT_FOUND tx: additionally requires consensus expiry latestLedger > timeoutLedger + 2.
+    if (ctx.txStatus === 'FAILED') {
+      return;
+    }
     if (ctx.txStatus !== 'NOT_FOUND') {
       throw new InvalidStateTransitionError(
-        `RECONCILIATION_REQUIRED -> FAILED_RETRYABLE requires txStatus === NOT_FOUND (got ${String(ctx.txStatus)})`,
+        `RECONCILIATION_REQUIRED -> FAILED_RETRYABLE requires txStatus === FAILED or NOT_FOUND (got ${String(ctx.txStatus)})`,
         { from, to, txStatus: ctx.txStatus },
       );
     }
@@ -286,19 +306,7 @@ export function assertSweepBatchTransition(
       ctx.latestLedger <= ctx.timeoutLedger + 2n
     ) {
       throw new InvalidStateTransitionError(
-        'RECONCILIATION_REQUIRED -> FAILED_RETRYABLE requires latestLedger > timeoutLedger + 2',
-        { from, to },
-      );
-    }
-    if (
-      ctx.expectedNonce === undefined ||
-      ctx.expectedNonce === null ||
-      ctx.onChainNonce === undefined ||
-      ctx.onChainNonce === null ||
-      ctx.onChainNonce !== ctx.expectedNonce
-    ) {
-      throw new InvalidStateTransitionError(
-        'RECONCILIATION_REQUIRED -> FAILED_RETRYABLE requires onChainNonce === expectedNonce',
+        'RECONCILIATION_REQUIRED -> FAILED_RETRYABLE on NOT_FOUND requires latestLedger > timeoutLedger + 2',
         { from, to },
       );
     }

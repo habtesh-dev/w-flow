@@ -16,6 +16,8 @@ export interface VaultEligibilityInput {
   readonly streamStatuses: readonly CheckpointStatus[];
   readonly tokenSweepEnabled?: boolean;
   readonly hasUnresolvedSweepBatch?: boolean;
+  /** Approved Decision 4: Any unreconciled wflow_rescue blocks new sweeps fail-closed. */
+  readonly hasUnreconciledRescue?: boolean;
 }
 
 export interface VaultEligibilityDecision {
@@ -83,11 +85,22 @@ export function evaluateVaultEligibility(input: VaultEligibilityInput): VaultEli
     reasons.push('INDEXER_LAG_EXCEEDED_OR_UNKNOWN');
   }
 
+  const noStreamsInitialized = input.streamStatuses.length === 0;
+  if (noStreamsInitialized) {
+    reasons.push('NO_INDEXER_STREAMS_INITIALIZED');
+  }
+
   const anyStreamHalted = input.streamStatuses.some(
     (s) => s === 'RETENTION_GAP_HALTED' || s === 'ERROR_HALTED',
   );
   if (anyStreamHalted) {
     reasons.push('INDEXER_STREAM_HALTED');
+  }
+
+  // Approved Refinement G-3: BACKFILLING streams must block new sweep creation fail-closed.
+  const anyStreamBackfilling = input.streamStatuses.some((s) => s === 'BACKFILLING');
+  if (anyStreamBackfilling) {
+    reasons.push('INDEXER_STREAM_BACKFILLING');
   }
 
   const tokenSweepEnabled = input.tokenSweepEnabled ?? true;
@@ -100,11 +113,16 @@ export function evaluateVaultEligibility(input: VaultEligibilityInput): VaultEli
     reasons.push('UNRESOLVED_SWEEP_BATCH_IN_FLIGHT');
   }
 
+  const hasUnreconciledRescue = input.hasUnreconciledRescue ?? false;
+  if (hasUnreconciledRescue) {
+    reasons.push('UNRECONCILED_RESCUE_PRESENT');
+  }
+
   const canIssueWAddress =
     isActive && !input.pausedOnChain && wasmVerified && healthFresh && !anyStreamHalted;
 
   // Passive indexing continues across ACTIVE, PAUSED, pausedOnChain, and stale health/recon;
-  // only blocked if vault is RETIRED or all streams are halted.
+  // only blocked if vault is RETIRED or any stream is halted.
   const canIndexPassiveStreams = input.vaultStatus !== 'RETIRED' && !anyStreamHalted;
 
   const canCreateNewSweep =
@@ -114,9 +132,12 @@ export function evaluateVaultEligibility(input: VaultEligibilityInput): VaultEli
     healthFresh &&
     reconFreshAndMatched &&
     indexerLagOk &&
+    !noStreamsInitialized &&
     !anyStreamHalted &&
+    !anyStreamBackfilling &&
     tokenSweepEnabled &&
-    !hasUnresolved;
+    !hasUnresolved &&
+    !hasUnreconciledRescue;
 
   // Read-only resolution of already-submitted transactions stays permitted except pre-activation
   const canReconcileInFlightSweep = input.vaultStatus !== 'PENDING_ACTIVATION';

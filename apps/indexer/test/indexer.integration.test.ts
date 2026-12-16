@@ -421,6 +421,32 @@ describe('apps/indexer PostgreSQL 16.16 integration, crash-recovery & safety tes
         [batch0Id, dep1Id],
       );
 
+      const sweepEv0 = makeVaultActionEvent({
+        id: '1005-0',
+        ledger: 1005,
+        eventType: 'wflow_sweep',
+        sweepId: sweep0Id,
+        nonce: 0n,
+        amount: 25_000_000n,
+      });
+
+      // Poll 1: confirm Batch 0 on restart before next in-flight batch (S-3 single-in-flight per vault)
+      const vaultRpc = new InMemoryRpcProvider('primary', 900n, 1005n, [sweepEv0]);
+      const vaultRes0 = await pollSingleStream(ctx.pool, new FailoverRpcManager([vaultRpc]), ctx.vaultStream, {
+        pageLimit: 10,
+        maxPagesPerTick: 5,
+        maxScanSpanLedgers: 500n,
+      });
+      assert.equal(vaultRes0.outcome, 'POLLED');
+      assert.equal(vaultRes0.insertedEvents, 1);
+
+      // Verify Batch 0 confirmed & dep1 SWEPT
+      const b0 = await ctx.pool.query<{ state: string; vault_event_id: string }>('SELECT state, vault_event_id FROM sweep_batches WHERE sweep_batch_id = $1', [batch0Id]);
+      assert.equal(b0.rows[0]?.state, 'CONFIRMED');
+      assert.equal(b0.rows[0]?.vault_event_id, '1005-0');
+      const d1 = await ctx.pool.query<{ status: string }>('SELECT status FROM deposits WHERE deposit_id = $1', [dep1Id]);
+      assert.equal(d1.rows[0]?.status, 'SWEPT');
+
       // Batch 1: SUBMITTED at nonce=1, competing out-of-band Admin wflow_rescue arrives at nonce=1!
       const batch1Id = crypto.randomUUID();
       const sweep1Id = deriveSweepId({ vaultContractId: VAULT_C, expectedNonce: 1n, sweepBatchId: batch1Id });
@@ -437,14 +463,6 @@ describe('apps/indexer PostgreSQL 16.16 integration, crash-recovery & safety tes
         [batch1Id, dep2Id],
       );
 
-      const sweepEv0 = makeVaultActionEvent({
-        id: '1005-0',
-        ledger: 1005,
-        eventType: 'wflow_sweep',
-        sweepId: sweep0Id,
-        nonce: 0n,
-        amount: 25_000_000n,
-      });
       const rescueEv1 = makeVaultActionEvent({
         id: '1006-0',
         ledger: 1006,
@@ -453,22 +471,17 @@ describe('apps/indexer PostgreSQL 16.16 integration, crash-recovery & safety tes
         nonce: 1n,
         amount: 5_000_000n,
       });
+      vaultRpc.latestLedger = parseLedgerSeq(1010n);
+      vaultRpc.events.push(rescueEv1);
 
-      const vaultRpc = new InMemoryRpcProvider('primary', 900n, 1010n, [sweepEv0, rescueEv1]);
-      const vaultRes = await pollSingleStream(ctx.pool, new FailoverRpcManager([vaultRpc]), ctx.vaultStream, {
+      // Poll 2: ingest competing out-of-band rescue event at nonce=1
+      const vaultRes1 = await pollSingleStream(ctx.pool, new FailoverRpcManager([vaultRpc]), ctx.vaultStream, {
         pageLimit: 10,
         maxPagesPerTick: 5,
         maxScanSpanLedgers: 500n,
       });
-      assert.equal(vaultRes.outcome, 'POLLED');
-      assert.equal(vaultRes.insertedEvents, 2);
-
-      // Verify Batch 0 confirmed & dep1 SWEPT
-      const b0 = await ctx.pool.query<{ state: string; vault_event_id: string }>('SELECT state, vault_event_id FROM sweep_batches WHERE sweep_batch_id = $1', [batch0Id]);
-      assert.equal(b0.rows[0]?.state, 'CONFIRMED');
-      assert.equal(b0.rows[0]?.vault_event_id, '1005-0');
-      const d1 = await ctx.pool.query<{ status: string }>('SELECT status FROM deposits WHERE deposit_id = $1', [dep1Id]);
-      assert.equal(d1.rows[0]?.status, 'SWEPT');
+      assert.equal(vaultRes1.outcome, 'POLLED');
+      assert.equal(vaultRes1.insertedEvents, 1);
 
       // REQUIREMENT A VERIFICATION:
       // Batch 1 MUST be RECONCILIATION_REQUIRED (NOT FAILED_TERMINAL!),

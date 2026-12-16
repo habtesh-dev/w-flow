@@ -80,5 +80,23 @@ describe('packages/core Vault Health / Pause / Issuance / Settlement Eligibility
     assert.equal(preActivation.canIssueWAddress, false);
     assert.equal(preActivation.canCreateNewSweep, false);
     assert.equal(preActivation.canReconcileInFlightSweep, false);
+
+    // Approved Refinement G-3: empty streamStatuses or BACKFILLING stream blocks new sweeps fail-closed
+    const emptyStreams = evaluateVaultEligibility(healthyInput({ streamStatuses: [] }));
+    assert.equal(emptyStreams.canCreateNewSweep, false);
+    assert.ok(emptyStreams.blockingReasons.includes('NO_INDEXER_STREAMS_INITIALIZED'));
+
+    const backfillingStream = evaluateVaultEligibility(
+      healthyInput({ streamStatuses: ['RUNNING', 'BACKFILLING'] }),
+    );
+    assert.equal(backfillingStream.canCreateNewSweep, false);
+    assert.equal(backfillingStream.canIndexPassiveStreams, true);
+    assert.equal(backfillingStream.canReconcileInFlightSweep, true);
+    assert.ok(backfillingStream.blockingReasons.includes('INDEXER_STREAM_BACKFILLING'));
+
+    // Approved Decision 4: unreconciled wflow_rescue blocks new sweeps fail-closed
+    const unreconciledRescue = evaluateVaultEligibility(healthyInput({ hasUnreconciledRescue: true }));
+    assert.equal(unreconciledRescue.canCreateNewSweep, false);
+    assert.ok(unreconciledRescue.blockingReasons.includes('UNRECONCILED_RESCUE_PRESENT'));
   });
 });

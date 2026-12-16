@@ -116,6 +116,18 @@ export const RECONCILIATION_STATUSES = [
 ] as const;
 export type ReconciliationStatus = (typeof RECONCILIATION_STATUSES)[number];
 
+export const SWEEP_ATTEMPT_PHASES = [
+  'PREPARING',
+  'SIMULATE',
+  'SUBMITTING',
+  'SUBMIT',
+  'POLL',
+  'RECONCILE',
+  'CONFIRMED',
+  'FAILED',
+] as const;
+export type SweepAttemptPhase = (typeof SWEEP_ATTEMPT_PHASES)[number];
+
 export const API_KEY_ROLES = ['provisioner', 'reader', 'operator'] as const;
 export type ApiKeyRole = (typeof API_KEY_ROLES)[number];
 
@@ -197,6 +209,9 @@ export interface SweepBatchEntity {
   readonly vaultId: string;
   readonly sacContractId: ContractId;
   readonly destinationAddress: StellarAddress;
+  readonly destinationId?: string | null;
+  readonly networkPassphrase?: string | null;
+  readonly vaultContractId?: ContractId | null;
   readonly expectedNonce: U64;
   readonly sweepId: HexSha256;
   readonly amountStroops: PositiveI128;
@@ -204,12 +219,46 @@ export interface SweepBatchEntity {
   readonly reconstructedFromChain: boolean;
   readonly state: SweepBatchState;
   readonly txHash: HexSha256 | null;
+  readonly signerPublicKey?: AccountAddress | null;
   readonly sourceAccountSeq: string | null;
   readonly timeoutLedger: LedgerSeq | null;
+  readonly feeStroops?: U64 | null;
+  readonly membershipHash?: HexSha256 | null;
+  readonly lastReconciledAt?: Date | null;
+  readonly rescueReconciledBy?: string | null;
+  readonly rescueReconciliationNote?: string | null;
+  readonly rescueReconciliationRunId?: string | null;
+  readonly preSweepBalanceStroops?: NonNegativeI128 | null;
+  readonly postSweepBalanceStroops?: NonNegativeI128 | null;
   readonly confirmedLedger: LedgerSeq | null;
   readonly vaultEventId: EventId | null;
   readonly errorCode: string | null;
   readonly errorDetail: string | null;
+}
+
+export interface SweepBatchDepositMember {
+  readonly sweepBatchId: string;
+  readonly depositId: string;
+  readonly amountStroops: PositiveI128;
+  readonly createdAt?: Date;
+}
+
+export interface SweepAttemptRecord {
+  readonly attemptId: string;
+  readonly sweepBatchId: string;
+  readonly vaultId: string;
+  readonly phase: SweepAttemptPhase;
+  readonly outcome: string;
+  readonly rpcProviderId: string | null;
+  readonly txHash: HexSha256 | null;
+  readonly sourceAccountSeq: string | null;
+  readonly timeoutLedger: LedgerSeq | null;
+  readonly observedChainLedger: LedgerSeq | null;
+  readonly observedOnChainNonce: U64 | null;
+  readonly vaultErrorCode: number | null;
+  readonly feeStroops: U64 | null;
+  readonly details: Record<string, unknown>;
+  readonly createdAt?: Date;
 }
 
 export interface WFlowTokenConfig {

@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
-import { type ContractId, type HexSha256, parseContractId, parseHexSha256 } from './addresses.js';
+import {
+  type AccountAddress,
+  type ContractId,
+  type HexSha256,
+  parseAccountAddress,
+  parseContractId,
+  parseHexSha256,
+} from './addresses.js';
 import { InvariantViolationError } from './errors.js';
-import { type U64, parseU64 } from './numeric.js';
+import { type PositiveI128, type U64, parsePositiveI128, parseU64 } from './numeric.js';
 import type { EventId, StreamKind } from './types.js';
 
 // Reserved migration advisory lock key from packages/db/src/migrator.ts
@@ -164,4 +171,45 @@ export function deriveStreamLockKey(
   return digestToSignedInt64LockKey(
     `wflow:lock:stream:v1:${vaultId.trim()}:${streamKind}:${validContract}`,
   );
+}
+
+/**
+ * Deterministic PostgreSQL signed 64-bit advisory lock key for serializing source-account
+ * sequence usage when multiple vaults share the same Sweeper Stellar account (G...).
+ */
+export function deriveSignerAccountLockKey(signerPublicKey: string | AccountAddress): bigint {
+  const validAccount = parseAccountAddress(signerPublicKey);
+  return digestToSignedInt64LockKey(`wflow:lock:signer:v1:${validAccount}`);
+}
+
+export interface BatchMembershipInput {
+  readonly depositId: string;
+  readonly amountStroops: PositiveI128 | bigint;
+}
+
+/**
+ * Compute deterministic SHA-256 commitment over immutable sweep_batch_deposits membership (S-2).
+ * Rejects empty lists, duplicate deposit IDs, blank IDs, or non-positive amounts fail-closed.
+ */
+export function computeBatchMembershipHash(members: readonly BatchMembershipInput[]): HexSha256 {
+  if (members.length === 0) {
+    throw new InvariantViolationError('Sweep batch membership must contain at least one deposit');
+  }
+  const normalized: Array<{ depositId: string; amount: string }> = [];
+  const seen = new Set<string>();
+  for (const m of members) {
+    if (typeof m.depositId !== 'string' || m.depositId.trim().length === 0) {
+      throw new InvariantViolationError('Batch member depositId must be a non-empty string');
+    }
+    const id = m.depositId.trim();
+    if (seen.has(id)) {
+      throw new InvariantViolationError(`Duplicate depositId in sweep batch membership: ${id}`);
+    }
+    seen.add(id);
+    const amt = parsePositiveI128(m.amountStroops);
+    normalized.push({ depositId: id, amount: amt.toString(10) });
+  }
+  normalized.sort((a, b) => a.depositId.localeCompare(b.depositId));
+  const canonical = normalized.map((m) => `${m.depositId}:${m.amount}`).join('\n');
+  return sha256Hex(`wflow:batch-members:v1:${canonical}`);
 }

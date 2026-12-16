@@ -20,7 +20,7 @@
     "test": "node --test poc/poc.test.mjs",
     "test:core": "tsx --test packages/core/test/*.test.ts",
     "test:db:unit": "tsx --test packages/db/test/numeric.test.ts packages/db/test/pool.test.ts",
-    "test:db:integration": "tsx --test packages/db/test/migrations.integration.test.ts",
+    "test:db:integration": "tsx --test packages/db/test/migrations.integration.test.ts packages/db/test/settler-repo.integration.test.ts",
     "test:indexer:unit": "tsx --test apps/indexer/test/config.test.ts apps/indexer/test/rpc-client.test.ts apps/indexer/test/stream-poller.unit.test.ts apps/indexer/test/scheduler.test.ts",
     "test:indexer:integration": "tsx --test apps/indexer/test/indexer.integration.test.ts",
     "test:indexer:testnet": "tsx --test apps/indexer/test/indexer.testnet.test.ts"
