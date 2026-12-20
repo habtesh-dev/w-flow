@@ -541,6 +541,11 @@ function makeTestConfig(databaseUrl: string): SettlerConfig {
     maxIndexerLagLedgers: 5n,
     maxHealthAgeSeconds: 120,
     maxReconAgeSeconds: 300,
+    pollIntervalMs: 500,
+    maxConcurrentVaults: 2,
+    shutdownTimeoutMs: 5_000,
+    signerLockMaxAttempts: 25,
+    signerLockRetryDelayMs: 40,
     logLevel: 'silent',
   };
 }

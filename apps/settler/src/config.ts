@@ -184,6 +184,11 @@ const SettlerEnvSchema = z.object({
   SETTLER_MAX_INDEXER_LAG_LEDGERS: strictSafeIntSchema('SETTLER_MAX_INDEXER_LAG_LEDGERS', 0, 1_000),
   SETTLER_MAX_HEALTH_AGE_SECONDS: strictSafeIntSchema('SETTLER_MAX_HEALTH_AGE_SECONDS', 5, 3_600),
   SETTLER_MAX_RECON_AGE_SECONDS: strictSafeIntSchema('SETTLER_MAX_RECON_AGE_SECONDS', 5, 3_600),
+  SETTLER_POLL_INTERVAL_MS: strictSafeIntSchema('SETTLER_POLL_INTERVAL_MS', 200, 300_000),
+  SETTLER_MAX_CONCURRENT_VAULTS: strictSafeIntSchema('SETTLER_MAX_CONCURRENT_VAULTS', 1, 32),
+  SETTLER_SHUTDOWN_TIMEOUT_MS: strictSafeIntSchema('SETTLER_SHUTDOWN_TIMEOUT_MS', 1_000, 120_000),
+  SETTLER_SIGNER_LOCK_MAX_ATTEMPTS: strictSafeIntSchema('SETTLER_SIGNER_LOCK_MAX_ATTEMPTS', 1, 200),
+  SETTLER_SIGNER_LOCK_RETRY_MS: strictSafeIntSchema('SETTLER_SIGNER_LOCK_RETRY_MS', 10, 5_000),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
@@ -210,6 +215,11 @@ export interface SettlerConfig {
   readonly maxIndexerLagLedgers: bigint;
   readonly maxHealthAgeSeconds: number;
   readonly maxReconAgeSeconds: number;
+  readonly pollIntervalMs: number;
+  readonly maxConcurrentVaults: number;
+  readonly shutdownTimeoutMs: number;
+  readonly signerLockMaxAttempts: number;
+  readonly signerLockRetryDelayMs: number;
   readonly logLevel: z.infer<typeof SettlerEnvSchema>['LOG_LEVEL'];
 }
 
@@ -241,6 +251,11 @@ export function loadSettlerConfig(
     SETTLER_MAX_INDEXER_LAG_LEDGERS: env['SETTLER_MAX_INDEXER_LAG_LEDGERS'] ?? 2,
     SETTLER_MAX_HEALTH_AGE_SECONDS: env['SETTLER_MAX_HEALTH_AGE_SECONDS'] ?? 120,
     SETTLER_MAX_RECON_AGE_SECONDS: env['SETTLER_MAX_RECON_AGE_SECONDS'] ?? 300,
+    SETTLER_POLL_INTERVAL_MS: env['SETTLER_POLL_INTERVAL_MS'] ?? 5_000,
+    SETTLER_MAX_CONCURRENT_VAULTS: env['SETTLER_MAX_CONCURRENT_VAULTS'] ?? 2,
+    SETTLER_SHUTDOWN_TIMEOUT_MS: env['SETTLER_SHUTDOWN_TIMEOUT_MS'] ?? 30_000,
+    SETTLER_SIGNER_LOCK_MAX_ATTEMPTS: env['SETTLER_SIGNER_LOCK_MAX_ATTEMPTS'] ?? 25,
+    SETTLER_SIGNER_LOCK_RETRY_MS: env['SETTLER_SIGNER_LOCK_RETRY_MS'] ?? 40,
     LOG_LEVEL: env['LOG_LEVEL'] ?? 'info',
   });
 
@@ -270,6 +285,11 @@ export function loadSettlerConfig(
     maxIndexerLagLedgers: BigInt(parsed.SETTLER_MAX_INDEXER_LAG_LEDGERS),
     maxHealthAgeSeconds: parsed.SETTLER_MAX_HEALTH_AGE_SECONDS,
     maxReconAgeSeconds: parsed.SETTLER_MAX_RECON_AGE_SECONDS,
+    pollIntervalMs: parsed.SETTLER_POLL_INTERVAL_MS,
+    maxConcurrentVaults: parsed.SETTLER_MAX_CONCURRENT_VAULTS,
+    shutdownTimeoutMs: parsed.SETTLER_SHUTDOWN_TIMEOUT_MS,
+    signerLockMaxAttempts: parsed.SETTLER_SIGNER_LOCK_MAX_ATTEMPTS,
+    signerLockRetryDelayMs: parsed.SETTLER_SIGNER_LOCK_RETRY_MS,
     logLevel: parsed.LOG_LEVEL,
   };
 }

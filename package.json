@@ -17,6 +17,7 @@
     "db:migrate": "tsx scripts/db-migrate.ts",
     "indexer:start": "tsx apps/indexer/src/main.ts",
     "indexer:backfill": "tsx scripts/backfill-events.ts",
+    "settler:start": "tsx apps/settler/src/main.ts",
     "test": "node --test poc/poc.test.mjs",
     "test:core": "tsx --test packages/core/test/*.test.ts",
     "test:db:unit": "tsx --test packages/db/test/numeric.test.ts packages/db/test/pool.test.ts",
@@ -24,8 +25,9 @@
     "test:indexer:unit": "tsx --test apps/indexer/test/config.test.ts apps/indexer/test/rpc-client.test.ts apps/indexer/test/stream-poller.unit.test.ts apps/indexer/test/scheduler.test.ts",
     "test:indexer:integration": "tsx --test apps/indexer/test/indexer.integration.test.ts",
     "test:indexer:testnet": "tsx --test apps/indexer/test/indexer.testnet.test.ts",
-    "test:settler:unit": "tsx --test apps/settler/test/config-signer.test.ts apps/settler/test/tx-builder-rpc.test.ts",
-    "test:settler:integration": "tsx --test apps/settler/test/settler.integration.test.ts"
+    "test:settler:unit": "tsx --test apps/settler/test/config-signer.test.ts apps/settler/test/tx-builder-rpc.test.ts apps/settler/test/scheduler.test.ts",
+    "test:settler:integration": "tsx --test apps/settler/test/settler.integration.test.ts apps/settler/test/scheduler.integration.test.ts",
+    "test:settler:testnet": "tsx --test apps/settler/test/settler.testnet.test.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.5.0",
