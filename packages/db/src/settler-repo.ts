@@ -351,6 +351,60 @@ export async function listSettlementVaults(queryable: Pool | PoolClient): Promis
   }));
 }
 
+/**
+ * Reload a single vault row by vault_id (R-03: always re-read inside the per-vault
+ * advisory lock so recovery and pre-flight never operate on stale caller snapshots).
+ */
+export async function getSettlementVaultById(
+  queryable: Pool | PoolClient,
+  vaultId: string,
+): Promise<SettlementVaultRecord | null> {
+  const res = await queryable.query<{
+    vault_id: string;
+    network_passphrase: string;
+    contract_id: string;
+    expected_wasm_hash: string;
+    status: VaultStatus;
+    halt_reason: string | null;
+    admin_address: string;
+    sweeper_address: string;
+    pauser_address: string;
+    opening_ledger: string;
+    paused_on_chain: boolean;
+    last_verified_wasm_hash: string | null;
+    last_health_check_at: Date | null;
+  }>(
+    `SELECT vault_id, network_passphrase, contract_id, expected_wasm_hash,
+            status, halt_reason, admin_address, sweeper_address, pauser_address,
+            opening_ledger, paused_on_chain, last_verified_wasm_hash, last_health_check_at
+     FROM vaults
+     WHERE vault_id = $1`,
+    [vaultId],
+  );
+  const r = res.rows[0];
+  if (!r) {
+    return null;
+  }
+  return {
+    vaultId: r.vault_id,
+    networkPassphrase: r.network_passphrase,
+    contractId: parseContractId(r.contract_id.trim()),
+    expectedWasmHash: parseHexSha256(r.expected_wasm_hash.trim(), 'expected_wasm_hash'),
+    status: r.status,
+    haltReason: r.halt_reason,
+    adminAddress: parseStellarAddress(r.admin_address.trim()),
+    sweeperAddress: parseStellarAddress(r.sweeper_address.trim()),
+    pauserAddress: parseStellarAddress(r.pauser_address.trim()),
+    openingLedger: parseLedgerSeq(r.opening_ledger),
+    pausedOnChain: r.paused_on_chain,
+    lastVerifiedWasmHash:
+      r.last_verified_wasm_hash !== null
+        ? parseHexSha256(r.last_verified_wasm_hash.trim(), 'last_verified_wasm_hash')
+        : null,
+    lastHealthCheckAt: r.last_health_check_at,
+  };
+}
+
 export async function listVaultTokensForSettlement(
   queryable: Pool | PoolClient,
   vaultId: string,
@@ -1428,6 +1482,27 @@ export async function commitBatchSubmittingWriteAhead(
   }
 
   return withClientTransaction(client, async (tx) => {
+    // R-03: Canonical lock order (vaults -> sweep_batches). Re-verify vault is still ACTIVE
+    // and unpaused immediately before committing TX 2 (PREPARING -> SUBMITTING).
+    const metaRes = await tx.query<{ vault_id: string }>(
+      'SELECT vault_id FROM sweep_batches WHERE sweep_batch_id = $1',
+      [params.sweepBatchId],
+    );
+    const metaRow = metaRes.rows[0];
+    if (!metaRow) {
+      throw new SettlerConflictError(`Batch ${params.sweepBatchId} not found`);
+    }
+    const vaultRes = await tx.query<{ status: VaultStatus; paused_on_chain: boolean }>(
+      'SELECT status, paused_on_chain FROM vaults WHERE vault_id = $1 FOR UPDATE',
+      [metaRow.vault_id],
+    );
+    const vRow = vaultRes.rows[0];
+    if (!vRow || vRow.status !== 'ACTIVE' || vRow.paused_on_chain) {
+      throw new SettlerConflictError(
+        `Refusing TX 2 (PREPARING -> SUBMITTING) for batch ${params.sweepBatchId}: vault ${metaRow.vault_id} is ineligible (status=${String(vRow?.status)}, paused_on_chain=${String(vRow?.paused_on_chain)})`,
+      );
+    }
+
     const curRes = await tx.query<RawSweepBatchRow>(
       `SELECT ${SWEEP_BATCH_SELECT_COLUMNS}
        FROM sweep_batches
@@ -1914,6 +1989,26 @@ export async function resolveBatchFailedRetryableAndUnlink(
   },
 ): Promise<{ readonly batch: SweepBatchEntity; readonly unlinkedDepositCount: number }> {
   return withClientTransaction(client, async (tx) => {
+    // R-04: Canonical lock order (vaults -> sweep_batches -> deposits).
+    // Refuse to unlink deposits when the parent vault is HALTED!
+    const metaRes = await tx.query<{ vault_id: string }>(
+      'SELECT vault_id FROM sweep_batches WHERE sweep_batch_id = $1',
+      [params.sweepBatchId],
+    );
+    const metaRow = metaRes.rows[0];
+    if (!metaRow) {
+      throw new SettlerConflictError(`Batch ${params.sweepBatchId} not found`);
+    }
+    const vRes = await tx.query<{ status: VaultStatus }>(
+      'SELECT status FROM vaults WHERE vault_id = $1 FOR UPDATE',
+      [metaRow.vault_id],
+    );
+    if (vRes.rows[0]?.status === 'HALTED') {
+      throw new SettlerConflictError(
+        `Refusing to release deposits for FAILED_RETRYABLE batch ${params.sweepBatchId} while vault ${metaRow.vault_id} is HALTED`,
+      );
+    }
+
     const curRes = await tx.query<RawSweepBatchRow>(
       `SELECT ${SWEEP_BATCH_SELECT_COLUMNS}
        FROM sweep_batches
@@ -2161,4 +2256,133 @@ export async function recordSweepAttempt(
   params: Parameters<typeof insertSweepAttemptRow>[1],
 ): Promise<SweepAttemptRecord> {
   return withClientTransaction(client, async (tx) => insertSweepAttemptRow(tx, params));
+}
+
+export interface IndexedVaultActionEvent {
+  readonly eventId: EventId;
+  readonly eventType: 'wflow_sweep' | 'wflow_rescue';
+  readonly sweepId: HexSha256;
+  readonly nonce: U64;
+  readonly tokenContractId: ContractId;
+  readonly destinationAddress: StellarAddress;
+  readonly amountStroops: PositiveI128;
+  readonly ledger: LedgerSeq;
+  readonly txHash: HexSha256;
+}
+
+/**
+ * Look up an indexed VAULT_CONTRACT wflow_sweep or wflow_rescue event by (vault_id, sweep_nonce).
+ * Uses idx_chain_events_vault_type_nonce from 0001_init.sql.
+ * Note: Indexed events NEVER replace authoritative RPC nonce/sweep_record checks; they provide
+ * the durable event_id and attribute parity proof for confirmation/conflict resolution.
+ */
+export async function findIndexedVaultActionByNonce(
+  queryable: Pool | PoolClient,
+  vaultId: string,
+  nonce: U64,
+): Promise<IndexedVaultActionEvent | null> {
+  const res = await queryable.query<{
+    event_id: string;
+    event_type: 'wflow_sweep' | 'wflow_rescue';
+    sweep_id: string | null;
+    sweep_nonce: string | null;
+    token_contract_id: string | null;
+    to_address: string | null;
+    amount_stroops: string | null;
+    ledger: string;
+    tx_hash: string;
+  }>(
+    `SELECT event_id, event_type, sweep_id, sweep_nonce,
+            token_contract_id, to_address, amount_stroops, ledger, tx_hash
+     FROM chain_events
+     WHERE vault_id = $1
+       AND event_type IN ('wflow_sweep', 'wflow_rescue')
+       AND sweep_nonce = $2::numeric
+     ORDER BY ledger ASC, event_id ASC
+     LIMIT 1`,
+    [vaultId, nonce.toString(10)],
+  );
+
+  const row = res.rows[0];
+  if (!row) {
+    return null;
+  }
+  if (
+    row.sweep_id === null ||
+    row.sweep_nonce === null ||
+    row.token_contract_id === null ||
+    row.to_address === null ||
+    row.amount_stroops === null
+  ) {
+    throw new InvariantViolationError(
+      `Indexed ${row.event_type} event ${row.event_id} is missing required sweep metadata`,
+    );
+  }
+
+  return {
+    eventId: validateEventId(row.event_id),
+    eventType: row.event_type,
+    sweepId: parseHexSha256(row.sweep_id.trim(), 'chain_events.sweep_id'),
+    nonce: parseU64(row.sweep_nonce),
+    tokenContractId: parseContractId(row.token_contract_id.trim()),
+    destinationAddress: parseStellarAddress(row.to_address.trim()),
+    amountStroops: parsePositiveI128(row.amount_stroops),
+    ledger: parseLedgerSeq(row.ledger),
+    txHash: parseHexSha256(row.tx_hash.trim(), 'chain_events.tx_hash'),
+  };
+}
+
+/**
+ * Return the highest indexed sweep_nonce across wflow_sweep and wflow_rescue events for vaultId,
+ * or null if no sweep/rescue events have been indexed yet.
+ */
+export async function getMaxIndexedVaultNonce(
+  queryable: Pool | PoolClient,
+  vaultId: string,
+): Promise<U64 | null> {
+  const res = await queryable.query<{ max_nonce: string | null }>(
+    `SELECT MAX(sweep_nonce)::text AS max_nonce
+     FROM chain_events
+     WHERE vault_id = $1
+       AND event_type IN ('wflow_sweep', 'wflow_rescue')
+       AND sweep_nonce IS NOT NULL`,
+    [vaultId],
+  );
+  const raw = res.rows[0]?.max_nonce;
+  return raw !== null && raw !== undefined ? parseU64(raw) : null;
+}
+
+/**
+ * Sync observed on-chain pause status (e.g. after simulation or txFAILED returns VaultPaused #4)
+ * without ever unhalting a HALTED vault.
+ */
+export async function syncVaultObservedPauseState(
+  client: PoolClient,
+  params: {
+    readonly vaultId: string;
+    readonly pausedOnChain: boolean;
+    readonly source: string;
+    readonly details?: Record<string, unknown>;
+  },
+): Promise<void> {
+  await withClientTransaction(client, async (tx) => {
+    await tx.query(
+      `UPDATE vaults
+       SET paused_on_chain = $2,
+           updated_at = now()
+       WHERE vault_id = $1`,
+      [params.vaultId, params.pausedOnChain],
+    );
+    await appendSettlerAuditLog(
+      tx,
+      'VAULT_ONCHAIN_PAUSE_OBSERVED_BY_SETTLER',
+      'vault',
+      params.vaultId,
+      {
+        pausedOnChain: params.pausedOnChain,
+        source: params.source,
+        ...(params.details ?? {}),
+      },
+    );
+  });
 }

@@ -29,8 +29,11 @@ import {
   createDbPool,
   createPreparingSweepBatch,
   findActiveSweepBatchForVault,
+  findIndexedVaultActionByNonce,
   findUnreconciledRescueForVault,
   getLatestReconciliationForToken,
+  getMaxIndexedVaultNonce,
+  getSettlementVaultById,
   getSweepAttempts,
   getSweepBatchById,
   getSweepBatchDeposits,
@@ -44,6 +47,7 @@ import {
   resolveBatchFailedTerminal,
   resolveVaultTokenDestination,
   runMigrations,
+  syncVaultObservedPauseState,
   transitionBatchToReconciliationRequired,
   transitionBatchToSubmitted,
   verifyBatchMembershipIntegrity,
@@ -1635,6 +1639,106 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
         await assert.rejects(
           () => fx.pool.query('TRUNCATE reconciliation_runs CASCADE'),
           (err: unknown) => (err as { code?: string })?.code === '23001',
+        );
+
+        // Phase 3D.2 read/sync helpers: getMaxIndexedVaultNonce, findIndexedVaultActionByNonce, syncVaultObservedPauseState
+        assert.equal(await getMaxIndexedVaultNonce(fx.pool, fx.vaultId), null);
+        assert.equal(await findIndexedVaultActionByNonce(fx.pool, fx.vaultId, parseU64('0')), null);
+
+        const evSweepId = parseHexSha256('77'.repeat(32));
+        const evTxHash = parseHexSha256('88'.repeat(32));
+        await fx.pool.query(
+          `INSERT INTO chain_events (
+             event_id, vault_id, stream_kind, contract_id, event_type,
+             ledger, ledger_closed_at, tx_hash, to_address, amount_stroops,
+             sweep_id, sweep_nonce, token_contract_id, raw_payload
+           ) VALUES ($1, $2, 'VAULT_CONTRACT', $3, 'wflow_sweep', 1020, now(), $4, $5, 5000000, $6, 4, $7, '{}'::jsonb)`,
+          ['1020-0', fx.vaultId, VAULT_C, evTxHash, TREASURY1_G, evSweepId, SAC_C],
+        );
+        assert.equal(await getMaxIndexedVaultNonce(fx.pool, fx.vaultId), 4n);
+        const foundAction = await findIndexedVaultActionByNonce(fx.pool, fx.vaultId, parseU64('4'));
+        assert.ok(foundAction);
+        assert.equal(foundAction.eventType, 'wflow_sweep');
+        assert.equal(foundAction.sweepId, evSweepId);
+        assert.equal(foundAction.amountStroops, 5_000_000n);
+
+        await syncVaultObservedPauseState(client, {
+          vaultId: fx.vaultId,
+          pausedOnChain: true,
+          source: 'UNIT_TEST',
+        });
+        const vPauseRow = await fx.pool.query<{ paused_on_chain: boolean }>(
+          'SELECT paused_on_chain FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        );
+        assert.equal(vPauseRow.rows[0]?.paused_on_chain, true);
+
+        // Phase 3D.2 hardening (R-03 & R-04): getSettlementVaultById + TX2 pause/halt gate + HALTED unlink gate
+        const reloadedVault = await getSettlementVaultById(fx.pool, fx.vaultId);
+        assert.ok(reloadedVault);
+        assert.equal(reloadedVault.pausedOnChain, true);
+        assert.equal(await getSettlementVaultById(fx.pool, crypto.randomUUID()), null);
+
+        // Create a PREPARING batch while ACTIVE/unpaused, then pause vault -> TX 2 MUST reject with SettlerConflictError (R-03)
+        await fx.pool.query(`UPDATE vaults SET status = 'ACTIVE', paused_on_chain = FALSE WHERE vault_id = $1`, [
+          fx.vaultId,
+        ]);
+        const depR03 = await fx.seedDeposit({ eventId: '1090-0', ledger: 1090, amount: 5_000_000n });
+        const destR03 = await resolveVaultTokenDestination(fx.pool, fx.vaultId, fx.dest1Id);
+        const { batch: prepR03 } = await createPreparingSweepBatch(client, {
+          vaultId: fx.vaultId,
+          networkPassphrase: TESTNET,
+          vaultContractId: VAULT_C,
+          sacContractId: SAC_C,
+          destination: destR03,
+          expectedNonce: parseU64('10'),
+          selectedDepositIds: [depR03],
+          preSweepBalanceStroops: parseNonNegativeI128('5000000'),
+        });
+        await fx.pool.query(`UPDATE vaults SET paused_on_chain = TRUE WHERE vault_id = $1`, [fx.vaultId]);
+        await assert.rejects(
+          () =>
+            commitBatchSubmittingWriteAhead(client, {
+              sweepBatchId: prepR03.sweepBatchId,
+              txHash: parseHexSha256('44'.repeat(32)),
+              signerPublicKey: ADMIN_G,
+              sourceAccountSeq: '6001',
+              timeoutLedger: parseLedgerSeq('1150'),
+              feeStroops: parseU64('100000'),
+              rpcProviderId: 'primary',
+              observedChainLedger: parseLedgerSeq('1100'),
+            }),
+          SettlerConflictError,
+        );
+        // Unpause -> TX 2 succeeds, then HALT vault -> resolveBatchFailedRetryableAndUnlink MUST reject (R-04)
+        await fx.pool.query(`UPDATE vaults SET paused_on_chain = FALSE WHERE vault_id = $1`, [fx.vaultId]);
+        await commitBatchSubmittingWriteAhead(client, {
+          sweepBatchId: prepR03.sweepBatchId,
+          txHash: parseHexSha256('44'.repeat(32)),
+          signerPublicKey: ADMIN_G,
+          sourceAccountSeq: '6001',
+          timeoutLedger: parseLedgerSeq('1150'),
+          feeStroops: parseU64('100000'),
+          rpcProviderId: 'primary',
+          observedChainLedger: parseLedgerSeq('1100'),
+        });
+        await fx.pool.query(`UPDATE vaults SET status = 'HALTED', halt_reason = 'TEST_HALT' WHERE vault_id = $1`, [
+          fx.vaultId,
+        ]);
+        await assert.rejects(
+          () =>
+            resolveBatchFailedRetryableAndUnlink(client, {
+              sweepBatchId: prepR03.sweepBatchId,
+              transitionContext: {
+                txStatus: 'FAILED',
+                sweepRecordState: 'CLEAN_NONE',
+                onChainNonce: parseU64('10'),
+                expectedNonce: parseU64('10'),
+              },
+              errorCode: 'TEST_UNLINK_ON_HALTED',
+              errorDetail: 'Should reject when vault is HALTED',
+            }),
+          SettlerConflictError,
         );
       } finally {
         client.release();
