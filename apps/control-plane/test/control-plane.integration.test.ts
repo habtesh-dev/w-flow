@@ -1,0 +1,825 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { Writable } from 'node:stream';
+import { after, before, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Keypair, Networks } from '@stellar/stellar-sdk';
+import type { Pool } from 'pg';
+import pino from 'pino';
+import {
+  decodeWAddress,
+  encodeWAddress,
+  parseContractId,
+} from '../../../packages/core/src/index.js';
+import {
+  DEFAULT_SELF_HOSTED_TENANT_ID,
+  createDbLogger,
+  createDbPool,
+  createTenant,
+  insertApiKeyRecord,
+  loadDbEnv,
+  runMigrations,
+} from '../../../packages/db/src/index.js';
+import {
+  type ControlPlaneConfig,
+  type ControlPlaneServiceHandle,
+  generateApiKey,
+  loadDefaultPinnedWasmHash,
+  startControlPlaneService,
+} from '../src/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MIGRATIONS_DIR = path.resolve(__dirname, '..', '..', '..', 'db', 'migrations');
+const PINNED_WASM_HASH = loadDefaultPinnedWasmHash();
+const TEST_PEPPER = 'f4e3d2c1b0a99887766554433221100ffedcba9876543210abcdef0123456789';
+const VAULT_A_CONTRACT = parseContractId('CABMEM3PLRRPYKV2H56J7FIT5OWVHHTAABTILZRLIPEHWUISED34HS3K');
+const VAULT_B_CONTRACT = parseContractId('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA');
+const SAC_CONTRACT = parseContractId('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC');
+
+interface JsonResp {
+  status: number;
+  headers: Headers;
+  body: Record<string, unknown>;
+  rawText: string;
+}
+
+async function apiFetch(
+  baseUrl: string,
+  route: string,
+  options: {
+    method?: string;
+    apiKey?: string;
+    headers?: Record<string, string>;
+    body?: unknown;
+    rawBody?: string;
+  } = {},
+): Promise<JsonResp> {
+  const headers: Record<string, string> = { ...(options.headers ?? {}) };
+  if (options.apiKey) {
+    headers['authorization'] = `Bearer ${options.apiKey}`;
+  }
+  let bodyStr: string | undefined;
+  if (options.rawBody !== undefined) {
+    bodyStr = options.rawBody;
+  } else if (options.body !== undefined) {
+    bodyStr = JSON.stringify(options.body);
+    if (!headers['content-type']) {
+      headers['content-type'] = 'application/json';
+    }
+  }
+  const resp = await fetch(`${baseUrl}${route}`, {
+    method: options.method ?? 'GET',
+    headers,
+    ...(bodyStr !== undefined ? { body: bodyStr } : {}),
+  });
+  const rawText = await resp.text();
+  let body: Record<string, unknown> = {};
+  try {
+    body = JSON.parse(rawText) as Record<string, unknown>;
+  } catch {
+    body = { _raw: rawText };
+  }
+  return { status: resp.status, headers: resp.headers, body, rawText };
+}
+
+async function seedVault(
+  pool: Pool,
+  params: {
+    tenantId: string;
+    contractId: string;
+    status?: string;
+    pausedOnChain?: boolean;
+    lastVerifiedWasmHash?: string | null;
+    lastHealthCheckOffsetSeconds?: number | null;
+    addHealthyRecon?: boolean;
+  },
+): Promise<{ vaultId: string; destinationAddress: string }> {
+  const vaultId = crypto.randomUUID();
+  const destId = crypto.randomUUID();
+  const adminG = Keypair.random().publicKey();
+  const sweeperG = Keypair.random().publicKey();
+  const pauserG = Keypair.random().publicKey();
+  const treasuryG = Keypair.random().publicKey();
+
+  const healthAt =
+    params.lastHealthCheckOffsetSeconds === null
+      ? null
+      : new Date(Date.now() - (params.lastHealthCheckOffsetSeconds ?? 5) * 1_000);
+
+  await pool.query(
+    `INSERT INTO vaults (
+       vault_id, tenant_id, network_passphrase, contract_id, expected_wasm_hash,
+       last_verified_wasm_hash, last_health_check_at, status, paused_on_chain,
+       admin_address, sweeper_address, pauser_address, opening_ledger
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1000)`,
+    [
+      vaultId,
+      params.tenantId,
+      Networks.TESTNET,
+      params.contractId,
+      PINNED_WASM_HASH,
+      params.lastVerifiedWasmHash === undefined ? PINNED_WASM_HASH : params.lastVerifiedWasmHash,
+      healthAt,
+      params.status ?? 'ACTIVE',
+      params.pausedOnChain ?? false,
+      adminG,
+      sweeperG,
+      pauserG,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO vault_destinations (id, vault_id, destination_address, label, enabled)
+     VALUES ($1, $2, $3, 'treasury', TRUE)`,
+    [destId, vaultId, treasuryG],
+  );
+  await pool.query(
+    `INSERT INTO vault_tokens (
+       id, vault_id, sac_contract_id, asset_descriptor, onboarding_ledger, opening_balance_stroops,
+       max_single_sweep, window_ledgers, window_limit, min_sweep_threshold,
+       sweep_enabled, index_enabled, default_destination_id
+     ) VALUES ($1, $2, $3, 'native', 1000, 0, 50000000, 17280, 100000000, 10000000, TRUE, TRUE, $4)`,
+    [crypto.randomUUID(), vaultId, SAC_CONTRACT, destId],
+  );
+  await pool.query(
+    `INSERT INTO indexer_checkpoints (
+       vault_id, stream_kind, target_contract_id, filter_fingerprint,
+       rpc_provider_id, last_processed_ledger, last_chain_ledger, status
+     ) VALUES
+       ($1, 'SAC_TOKEN', $2, $3, 'primary', 1010, 1010, 'RUNNING'),
+       ($1, 'VAULT_CONTRACT', $4, $5, 'primary', 1010, 1010, 'RUNNING')`,
+    [vaultId, SAC_CONTRACT, '11'.repeat(32), params.contractId, '22'.repeat(32)],
+  );
+
+  if (params.addHealthyRecon !== false) {
+    await pool.query(
+      `INSERT INTO reconciliation_runs (
+         run_id, vault_id, sac_contract_id, ledger, wasm_hash_observed, wasm_hash_match,
+         opening_balance, attributed_in, unattributed_in, other_in, swept_out, rescued_out,
+         clawback_out, expected_balance, on_chain_balance, delta_stroops, status, checked_at
+       ) VALUES ($1, $2, $3, 1010, $4, TRUE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'MATCH', now())`,
+      [crypto.randomUUID(), vaultId, SAC_CONTRACT, PINNED_WASM_HASH],
+    );
+  }
+
+  return { vaultId, destinationAddress: treasuryG };
+}
+
+describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phase 3F)', () => {
+  let adminPool: Pool;
+
+  before(() => {
+    const env = loadDbEnv();
+    adminPool = createDbPool(env.DATABASE_URL);
+  });
+
+  after(async () => {
+    await adminPool.end();
+  });
+
+  async function createServerFixture(overrides: Partial<ControlPlaneConfig> = {}) {
+    const env = loadDbEnv();
+    const schemaName = `test_api_${crypto.randomBytes(6).toString('hex')}`;
+    await adminPool.query(`CREATE SCHEMA ${schemaName}`);
+    const sep = env.DATABASE_URL.includes('?') ? '&' : '?';
+    const schemaUrl = `${env.DATABASE_URL}${sep}options=${encodeURIComponent(`-c search_path=${schemaName}`)}`;
+    const pool = createDbPool(schemaUrl);
+    await runMigrations(pool, MIGRATIONS_DIR, createDbLogger('silent'));
+
+    const logLines: string[] = [];
+    const logStream = new Writable({
+      write(chunk, _enc, cb) {
+        logLines.push(chunk.toString('utf8'));
+        cb();
+      },
+    });
+    const logger = pino({ level: 'info' }, logStream);
+
+    const config: ControlPlaneConfig = {
+      databaseUrl: schemaUrl,
+      deploymentMode: 'hosted',
+      host: '127.0.0.1',
+      port: 0,
+      trustTlsProxy: false,
+      networkPassphrase: Networks.TESTNET,
+      apiKeyPepper: TEST_PEPPER,
+      maxBodyBytes: 4_096,
+      rateLimitMax: 200,
+      rateLimitWindowMs: 60_000,
+      shutdownTimeoutMs: 5_000,
+      maxHealthAgeSeconds: 120,
+      maxReconAgeSeconds: 300,
+      maxIndexerLagLedgers: 10n,
+      logLevel: 'info',
+      ...overrides,
+    };
+
+    const handle: ControlPlaneServiceHandle = await startControlPlaneService({
+      config,
+      pool,
+      logger,
+      pinnedWasmHash: PINNED_WASM_HASH,
+      registerSignalHandlers: false,
+    });
+
+    const cleanup = async () => {
+      await handle.shutdown('TEST_CLEANUP');
+      await pool.end();
+      await adminPool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    };
+
+    return { pool, handle, logLines, schemaName, cleanup };
+  }
+
+  it('serves /health/live and /health/ready, and reports 503 when migration 0004 is absent', async () => {
+    const fx = await createServerFixture();
+    try {
+      const live = await apiFetch(fx.handle.baseUrl, '/health/live', {
+        headers: { 'x-request-id': 'req-live-123' },
+      });
+      assert.equal(live.status, 200);
+      assert.equal(live.body['status'], 'ok');
+      assert.equal(live.headers.get('x-request-id'), 'req-live-123');
+      assert.equal(live.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(live.headers.get('x-frame-options'), 'DENY');
+      assert.equal(live.headers.get('cache-control'), 'no-store');
+
+      const ready = await apiFetch(fx.handle.baseUrl, '/health/ready');
+      assert.equal(ready.status, 200);
+      assert.equal(ready.body['status'], 'ready');
+
+      // Remove 0004 record from schema_migrations in this isolated test schema to verify fail-closed 503
+      await fx.pool.query(
+        "DELETE FROM schema_migrations WHERE version = '0004_control_plane_tenants.sql'",
+      );
+      const notReady = await apiFetch(fx.handle.baseUrl, '/health/ready');
+      assert.equal(notReady.status, 503);
+      assert.equal(notReady.body['reason'], 'REQUIRED_MIGRATION_MISSING');
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('provisions tenant customers & CAP-84 W-addresses with idempotency, conflict 409, concurrency safety, and Tier 2 issuance gate', async () => {
+    const fx = await createServerFixture();
+    try {
+      const { vaultId } = await seedVault(fx.pool, {
+        tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
+        contractId: VAULT_A_CONTRACT,
+      });
+
+      const opKey = generateApiKey(TEST_PEPPER);
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
+        keyPrefix: opKey.keyPrefix,
+        keyHash: opKey.keyHash,
+        role: 'operator',
+        label: 'primary-op',
+      });
+
+      // 1. Create customer with Idempotency-Key
+      const c1 = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: opKey.plaintextKey,
+        headers: { 'Idempotency-Key': 'idem-cust-001' },
+        body: { externalRef: 'acct_alice_01', vaultId },
+      });
+      assert.equal(c1.status, 201);
+      assert.equal(c1.body['idempotencyReplayed'], false);
+      const customer1 = c1.body['customer'] as Record<string, string>;
+      const addr1 = c1.body['depositAddress'] as Record<string, string>;
+      assert.equal(customer1['externalRef'], 'acct_alice_01');
+      assert.equal(customer1['tenantId'], DEFAULT_SELF_HOSTED_TENANT_ID);
+      assert.ok(addr1['wAddress']!.startsWith('W'));
+
+      // Verify round-trip CAP-84 W-address matches vaultContractId & exact bigint muxedId
+      const decoded = decodeWAddress(addr1['wAddress']!);
+      assert.equal(decoded.baseContractId, VAULT_A_CONTRACT);
+      assert.equal(decoded.customerIdDecimal, addr1['muxedId']);
+      assert.ok(decoded.customerId > 0n);
+
+      // 2. Replay same Idempotency-Key with same payload -> exact replay, zero new address
+      const c1Replay = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: opKey.plaintextKey,
+        headers: { 'Idempotency-Key': 'idem-cust-001' },
+        body: { externalRef: 'acct_alice_01', vaultId },
+      });
+      assert.equal(c1Replay.status, 201);
+      assert.equal(c1Replay.body['idempotencyReplayed'], true);
+      assert.equal(
+        (c1Replay.body['depositAddress'] as Record<string, string>)['wAddress'],
+        addr1['wAddress'],
+      );
+
+      // 3. Reuse same Idempotency-Key with different payload -> 409 conflict
+      const c1Conflict = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: opKey.plaintextKey,
+        headers: { 'Idempotency-Key': 'idem-cust-001' },
+        body: { externalRef: 'acct_bob_DIFFERENT', vaultId },
+      });
+      assert.equal(c1Conflict.status, 409);
+      assert.equal((c1Conflict.body['error'] as Record<string, string>)['code'], 'IDEMPOTENCY_CONFLICT');
+
+      // 4. Concurrent natural idempotency (no Idempotency-Key, identical externalRef)
+      const [p1, p2] = await Promise.all([
+        apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          method: 'POST',
+          apiKey: opKey.plaintextKey,
+          body: { externalRef: 'acct_concurrent_99', vaultId },
+        }),
+        apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          method: 'POST',
+          apiKey: opKey.plaintextKey,
+          body: { externalRef: 'acct_concurrent_99', vaultId },
+        }),
+      ]);
+      assert.deepEqual([p1.status, p2.status].sort(), [200, 201]);
+      assert.equal(
+        (p1.body['depositAddress'] as Record<string, string>)['wAddress'],
+        (p2.body['depositAddress'] as Record<string, string>)['wAddress'],
+      );
+
+      // 5. Read customer, deposit address, and paginate list
+      const getCust = await apiFetch(
+        fx.handle.baseUrl,
+        `/v1/customers/${customer1['customerId']}`,
+        { apiKey: opKey.plaintextKey },
+      );
+      assert.equal(getCust.status, 200);
+      const getAddr = await apiFetch(
+        fx.handle.baseUrl,
+        `/v1/customers/${customer1['customerId']}/deposit-address`,
+        { apiKey: opKey.plaintextKey },
+      );
+      assert.equal(getAddr.status, 200);
+      assert.equal(
+        (getAddr.body['depositAddress'] as Record<string, string>)['wAddress'],
+        addr1['wAddress'],
+      );
+
+      const page1 = await apiFetch(fx.handle.baseUrl, '/v1/customers?limit=1', {
+        apiKey: opKey.plaintextKey,
+      });
+      assert.equal(page1.status, 200);
+      assert.equal((page1.body['items'] as unknown[]).length, 1);
+      assert.ok(typeof page1.body['nextCursor'] === 'string');
+
+      const page2 = await apiFetch(
+        fx.handle.baseUrl,
+        `/v1/customers?limit=1&cursor=${encodeURIComponent(page1.body['nextCursor'] as string)}`,
+        { apiKey: opKey.plaintextKey },
+      );
+      assert.equal(page2.status, 200);
+      assert.equal((page2.body['items'] as unknown[]).length, 1);
+
+      // 6. Tier 2 W-address issuance safety gate: HALTED vault must block new W-address issuance (503)
+      await fx.pool.query(
+        "UPDATE vaults SET status = 'HALTED', halt_reason = 'TEST_HALT' WHERE vault_id = $1",
+        [vaultId],
+      );
+      const haltedCreate = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: opKey.plaintextKey,
+        body: { externalRef: 'acct_blocked_halted', vaultId },
+      });
+      assert.equal(haltedCreate.status, 503);
+      assert.equal(
+        (haltedCreate.body['error'] as Record<string, string>)['code'],
+        'VAULT_NOT_ELIGIBLE_FOR_ISSUANCE',
+      );
+
+      // Verify audit log recorded customer creation
+      const auditCount = await fx.pool.query<{ cnt: string }>(
+        "SELECT count(*)::text AS cnt FROM audit_logs WHERE action = 'CUSTOMER_AND_WADDRESS_PROVISIONED'",
+      );
+      assert.equal(auditCount.rows[0]!.cnt, '2');
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('enforces strict multi-tenant isolation at HTTP and PostgreSQL levels, BigInt exactness, read-only settlements, and vault health accuracy', async () => {
+    const fx = await createServerFixture();
+    try {
+      const tenantA = await createTenant(fx.pool, { slug: 'tenant-alpha', name: 'Alpha Fintech' });
+      const tenantB = await createTenant(fx.pool, { slug: 'tenant-beta', name: 'Beta Exchange' });
+
+      const vaultA = await seedVault(fx.pool, {
+        tenantId: tenantA.tenantId,
+        contractId: VAULT_A_CONTRACT,
+      });
+      const vaultB = await seedVault(fx.pool, {
+        tenantId: tenantB.tenantId,
+        contractId: VAULT_B_CONTRACT,
+        addHealthyRecon: false,
+      });
+
+      const keyA = generateApiKey(TEST_PEPPER);
+      const keyB = generateApiKey(TEST_PEPPER);
+      const recA = await insertApiKeyRecord(fx.pool, {
+        tenantId: tenantA.tenantId,
+        keyPrefix: keyA.keyPrefix,
+        keyHash: keyA.keyHash,
+        role: 'operator',
+      });
+      const recB = await insertApiKeyRecord(fx.pool, {
+        tenantId: tenantB.tenantId,
+        keyPrefix: keyB.keyPrefix,
+        keyHash: keyB.keyHash,
+        role: 'operator',
+      });
+
+      // Provision customer on Tenant A and Tenant B
+      const custAResp = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: keyA.plaintextKey,
+        body: { externalRef: 'shared-ref-001', vaultId: vaultA.vaultId },
+      });
+      assert.equal(custAResp.status, 201);
+      const custAId = (custAResp.body['customer'] as Record<string, string>)['customerId']!;
+
+      const custBResp = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: keyB.plaintextKey,
+        body: { externalRef: 'shared-ref-001', vaultId: vaultB.vaultId },
+      });
+      // Same externalRef allowed across different tenants!
+      assert.equal(custBResp.status, 201);
+      const custBId = (custBResp.body['customer'] as Record<string, string>)['customerId']!;
+
+      // Direct PostgreSQL composite FK check: cross-tenant deposit_address MUST fail with 23503!
+      const badW = encodeWAddress(VAULT_B_CONTRACT, 999999n);
+      await assert.rejects(
+        () =>
+          fx.pool.query(
+            `INSERT INTO deposit_addresses (id, tenant_id, vault_id, customer_id, muxed_id, w_address, status)
+             VALUES ($1, $2, $3, $4, 999999, $5, 'ACTIVE')`,
+            [crypto.randomUUID(), tenantA.tenantId, vaultB.vaultId, custAId, badW],
+          ),
+        (err: unknown) => (err as { code?: string })?.code === '23503',
+      );
+
+      // Seed high-precision u64::MAX muxed_id and > MAX_SAFE_INTEGER i128 deposit on Tenant A, plus one on Tenant B
+      const depAId = crypto.randomUUID();
+      const depAQuarId = crypto.randomUUID();
+      const depBId = crypto.randomUUID();
+      const batchAId = crypto.randomUUID();
+      const batchBId = crypto.randomUUID();
+      const u64Max = '18446744073709551615';
+      const hugeStroops = '99999999999999999999';
+
+      await fx.pool.query(
+        `INSERT INTO chain_events (event_id, vault_id, stream_kind, contract_id, event_type, ledger, ledger_closed_at, tx_hash, amount_stroops, to_muxed_id, raw_payload)
+         VALUES
+           ('ev-a-1', $1, 'SAC_TOKEN', $3, 'transfer', 1005, now(), $4, $5::numeric, $6::numeric, '{}'::jsonb),
+           ('ev-a-2', $1, 'SAC_TOKEN', $3, 'transfer', 1006, now(), $4, 5000000, NULL, '{}'::jsonb),
+           ('ev-b-1', $2, 'SAC_TOKEN', $3, 'transfer', 1007, now(), $4, 1234567, 42, '{}'::jsonb)`,
+        [vaultA.vaultId, vaultB.vaultId, SAC_CONTRACT, 'aa'.repeat(32), hugeStroops, u64Max],
+      );
+      await fx.pool.query(
+        `INSERT INTO deposits (deposit_id, event_id, vault_id, sac_contract_id, classification, customer_id, to_muxed_id, amount_stroops, status, ledger, tx_hash)
+         VALUES
+           ($1, 'ev-a-1', $4, $6, 'ATTRIBUTED', $7, $8::numeric, $9::numeric, 'CONFIRMED', 1005, $10),
+           ($2, 'ev-a-2', $4, $6, 'UNATTRIBUTED_NO_MUXED_ID', NULL, NULL, 5000000, 'QUARANTINED', 1006, $10),
+           ($3, 'ev-b-1', $5, $6, 'ATTRIBUTED', $11, 42, 1234567, 'CONFIRMED', 1007, $10)`,
+        [
+          depAId,
+          depAQuarId,
+          depBId,
+          vaultA.vaultId,
+          vaultB.vaultId,
+          SAC_CONTRACT,
+          custAId,
+          u64Max,
+          hugeStroops,
+          'aa'.repeat(32),
+          custBId,
+        ],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_batches (sweep_batch_id, vault_id, sac_contract_id, destination_address, expected_nonce, sweep_id, amount_stroops, is_rescue, state, tx_hash)
+         VALUES
+           ($1, $3, $5, $6, 0, $7, $9::numeric, FALSE, 'CONFIRMED', $8),
+           ($2, $4, $5, $6, 0, $10, 1234567, FALSE, 'CONFIRMED', $8)`,
+        [
+          batchAId,
+          batchBId,
+          vaultA.vaultId,
+          vaultB.vaultId,
+          SAC_CONTRACT,
+          vaultA.destinationAddress,
+          'bb'.repeat(32),
+          'cc'.repeat(32),
+          hugeStroops,
+          'dd'.repeat(32),
+        ],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_batch_deposits (sweep_batch_id, deposit_id, amount_stroops)
+         VALUES ($1, $2, $3::numeric)`,
+        [batchAId, depAId, hugeStroops],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_attempts (attempt_id, sweep_batch_id, vault_id, phase, outcome, rpc_provider_id, tx_hash)
+         VALUES ($1, $2, $3, 'POLL', 'CONFIRMED', 'primary', $4)`,
+        [crypto.randomUUID(), batchAId, vaultA.vaultId, 'cc'.repeat(32)],
+      );
+
+      // Verify BigInt exactness & deposit/settlement queries for Tenant A
+      const depAResp = await apiFetch(fx.handle.baseUrl, `/v1/deposits/${depAId}`, {
+        apiKey: keyA.plaintextKey,
+      });
+      assert.equal(depAResp.status, 200);
+      const depA = depAResp.body['deposit'] as Record<string, string>;
+      assert.equal(depA['toMuxedId'], u64Max);
+      assert.equal(depA['amountStroops'], hugeStroops);
+
+      const quarList = await apiFetch(fx.handle.baseUrl, '/v1/deposits?status=QUARANTINED', {
+        apiKey: keyA.plaintextKey,
+      });
+      assert.equal(quarList.status, 200);
+      assert.equal((quarList.body['items'] as unknown[]).length, 1);
+
+      const setDetail = await apiFetch(fx.handle.baseUrl, `/v1/settlements/${batchAId}`, {
+        apiKey: keyA.plaintextKey,
+      });
+      assert.equal(setDetail.status, 200);
+      const settlement = setDetail.body['settlement'] as Record<string, unknown>;
+      assert.equal(settlement['amountStroops'], hugeStroops);
+      assert.equal((settlement['deposits'] as unknown[]).length, 1);
+      assert.equal((settlement['attempts'] as unknown[]).length, 1);
+
+      // Read-only settlement boundary: POST /v1/settlements -> 405
+      const badPostSettlement = await apiFetch(fx.handle.baseUrl, '/v1/settlements', {
+        method: 'POST',
+        apiKey: keyA.plaintextKey,
+        body: { vaultId: vaultA.vaultId },
+      });
+      assert.equal(badPostSettlement.status, 405);
+
+      // Vault health: Vault A has MATCH recon -> HEALTHY; Vault B has missing recon -> DEGRADED (never HEALTHY!)
+      const healthA = await apiFetch(fx.handle.baseUrl, `/v1/vaults/${vaultA.vaultId}/health`, {
+        apiKey: keyA.plaintextKey,
+      });
+      assert.equal(healthA.status, 200);
+      assert.equal((healthA.body['vault'] as Record<string, unknown>)['operationalStatus'], 'HEALTHY');
+
+      const healthB = await apiFetch(fx.handle.baseUrl, `/v1/vaults/${vaultB.vaultId}/health`, {
+        apiKey: keyB.plaintextKey,
+      });
+      assert.equal(healthB.status, 200);
+      assert.equal((healthB.body['vault'] as Record<string, unknown>)['operationalStatus'], 'DEGRADED');
+
+      // ADVERSARIAL CROSS-TENANT ISOLATION: Tenant A cannot access ANY Tenant B resource (all 404)
+      for (const forbiddenRoute of [
+        `/v1/customers/${custBId}`,
+        `/v1/customers/${custBId}/deposit-address`,
+        `/v1/deposits/${depBId}`,
+        `/v1/settlements/${batchBId}`,
+        `/v1/vaults/${vaultB.vaultId}/health`,
+      ]) {
+        const res = await apiFetch(fx.handle.baseUrl, forbiddenRoute, {
+          apiKey: keyA.plaintextKey,
+        });
+        assert.equal(res.status, 404, `Expected 404 on cross-tenant GET ${forbiddenRoute}`);
+      }
+
+      // Tenant A cannot provision a customer against Tenant B's vault or revoke Tenant B's API key
+      const crossProv = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: keyA.plaintextKey,
+        body: { externalRef: 'steal-vault-b', vaultId: vaultB.vaultId },
+      });
+      assert.equal(crossProv.status, 404);
+
+      const crossRevoke = await apiFetch(
+        fx.handle.baseUrl,
+        `/v1/api-keys/${recB.keyId}/revoke`,
+        { method: 'POST', apiKey: keyA.plaintextKey, body: { reason: 'hijack' } },
+      );
+      assert.equal(crossRevoke.status, 404);
+
+      // Tenant A lists never include Tenant B items
+      const listDepsA = await apiFetch(fx.handle.baseUrl, '/v1/deposits', {
+        apiKey: keyA.plaintextKey,
+      });
+      const depAIds = (listDepsA.body['items'] as Array<{ depositId: string }>).map(
+        (d) => d.depositId,
+      );
+      assert.equal(depAIds.includes(depBId), false);
+      assert.equal(recA.tenantId, tenantA.tenantId);
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('enforces authN, RBAC scopes, immediate key rotation/revocation, body limits, rate limits, and zero secret leakage in logs', async () => {
+    const fx = await createServerFixture({
+      maxBodyBytes: 1_024,
+      rateLimitMax: 25,
+      rateLimitWindowMs: 60_000,
+    });
+    const issuedPlaintextKeys: string[] = [];
+    try {
+      const { vaultId } = await seedVault(fx.pool, {
+        tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
+        contractId: VAULT_A_CONTRACT,
+      });
+
+      const readerKey = generateApiKey(TEST_PEPPER);
+      const opKey = generateApiKey(TEST_PEPPER);
+      const expiredKey = generateApiKey(TEST_PEPPER);
+      issuedPlaintextKeys.push(readerKey.plaintextKey, opKey.plaintextKey, expiredKey.plaintextKey);
+
+      const readerRec = await insertApiKeyRecord(fx.pool, {
+        tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
+        keyPrefix: readerKey.keyPrefix,
+        keyHash: readerKey.keyHash,
+        role: 'reader',
+      });
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
+        keyPrefix: opKey.keyPrefix,
+        keyHash: opKey.keyHash,
+        role: 'operator',
+      });
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
+        keyPrefix: expiredKey.keyPrefix,
+        keyHash: expiredKey.keyHash,
+        role: 'reader',
+        expiresAt: new Date(Date.now() - 60_000),
+      });
+
+      // Verify plaintext key is NEVER stored in PostgreSQL
+      const dbKeys = await fx.pool.query<{ key_hash: string }>(
+        'SELECT key_hash FROM api_keys',
+      );
+      for (const row of dbKeys.rows) {
+        assert.equal(row.key_hash.includes('wflow_k_'), false);
+        assert.equal(row.key_hash.length, 64);
+      }
+
+      // 1. Missing, invalid, and expired credentials -> 401
+      assert.equal((await apiFetch(fx.handle.baseUrl, '/v1/customers')).status, 401);
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: 'wflow_k_deadbeef0000_invalidinvalidinvalidinvalidinvalid' })).status,
+        401,
+      );
+      const expRes = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        apiKey: expiredKey.plaintextKey,
+      });
+      assert.equal(expRes.status, 401);
+      assert.equal((expRes.body['error'] as Record<string, string>)['code'], 'API_KEY_EXPIRED');
+
+      // 2. RBAC scope enforcement: reader cannot create customers or manage API keys (403)
+      const readerPost = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: readerKey.plaintextKey,
+        body: { externalRef: 'forbidden-write', vaultId },
+      });
+      assert.equal(readerPost.status, 403);
+      assert.equal((readerPost.body['error'] as Record<string, string>)['code'], 'INSUFFICIENT_SCOPE');
+
+      const readerRotate = await apiFetch(fx.handle.baseUrl, '/v1/api-keys/rotate', {
+        method: 'POST',
+        apiKey: readerKey.plaintextKey,
+        body: {},
+      });
+      assert.equal(readerRotate.status, 403);
+
+      // 3. Immediate key revocation
+      const revRes = await apiFetch(
+        fx.handle.baseUrl,
+        `/v1/api-keys/${readerRec.keyId}/revoke`,
+        { method: 'POST', apiKey: opKey.plaintextKey, body: { reason: 'compromised_laptop' } },
+      );
+      assert.equal(revRes.status, 200);
+      assert.equal(revRes.body['status'], 'REVOKED');
+
+      const revokedAttempt = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        apiKey: readerKey.plaintextKey,
+      });
+      assert.equal(revokedAttempt.status, 401);
+      assert.equal((revokedAttempt.body['error'] as Record<string, string>)['code'], 'API_KEY_REVOKED');
+
+      // 4. Key rotation: returns new plaintext key once, revokes previous key immediately
+      const rotRes = await apiFetch(fx.handle.baseUrl, '/v1/api-keys/rotate', {
+        method: 'POST',
+        apiKey: opKey.plaintextKey,
+        body: { revokePrevious: true, label: 'rotated-op' },
+      });
+      assert.equal(rotRes.status, 201);
+      const newOpPlaintext = rotRes.body['apiKey'] as string;
+      assert.ok(newOpPlaintext.startsWith('wflow_k_'));
+      issuedPlaintextKeys.push(newOpPlaintext);
+
+      // Old operator key is now rejected (401), new operator key succeeds (200)
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: opKey.plaintextKey })).status,
+        401,
+      );
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: newOpPlaintext })).status,
+        200,
+      );
+
+      // 5. Validation & abuse controls: malformed JSON (400), extra fields (400), invalid UUID (400), oversized payload (413)
+      const badJson = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: newOpPlaintext,
+        headers: { 'content-type': 'application/json' },
+        rawBody: '{bad-json',
+      });
+      assert.equal(badJson.status, 400);
+
+      const extraField = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: newOpPlaintext,
+        body: { externalRef: 'ok', tenantId: 'attacker-injected' },
+      });
+      assert.equal(extraField.status, 400);
+
+      const badUuid = await apiFetch(fx.handle.baseUrl, '/v1/customers/not-a-uuid', {
+        apiKey: newOpPlaintext,
+      });
+      assert.equal(badUuid.status, 400);
+
+      const oversized = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        method: 'POST',
+        apiKey: newOpPlaintext,
+        body: { externalRef: 'x'.repeat(2_000) },
+      });
+      assert.equal(oversized.status, 413);
+
+      // 6. Rate limiting -> 429 with Retry-After header
+      let hit429 = false;
+      for (let i = 0; i < 30; i += 1) {
+        const r = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          apiKey: newOpPlaintext,
+        });
+        if (r.status === 429) {
+          hit429 = true;
+          assert.ok(r.headers.get('retry-after') !== null);
+          break;
+        }
+      }
+      assert.equal(hit429, true, 'Expected rate limiter to trigger HTTP 429');
+
+      // 7. Zero secret leakage in structured logs
+      const allLogs = fx.logLines.join('\n');
+      assert.ok(allLogs.length > 0);
+      assert.equal(allLogs.includes(TEST_PEPPER), false, 'Pepper must never appear in logs');
+      assert.equal(allLogs.includes('Bearer '), false, 'Authorization header must never appear in logs');
+      for (const secretKey of issuedPlaintextKeys) {
+        assert.equal(
+          allLogs.includes(secretKey),
+          false,
+          'Plaintext API key must never appear in logs',
+        );
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('rejects suspended tenant credentials (401) and performs graceful shutdown cleanly', async () => {
+    const fx = await createServerFixture();
+    try {
+      const tenant = await createTenant(fx.pool, { slug: 'tenant-suspend', name: 'Suspend Co' });
+      const key = generateApiKey(TEST_PEPPER);
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: tenant.tenantId,
+        keyPrefix: key.keyPrefix,
+        keyHash: key.keyHash,
+        role: 'reader',
+      });
+
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: key.plaintextKey })).status,
+        200,
+      );
+
+      await fx.pool.query(
+        "UPDATE tenants SET status = 'SUSPENDED' WHERE tenant_id = $1",
+        [tenant.tenantId],
+      );
+      const suspended = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        apiKey: key.plaintextKey,
+      });
+      assert.equal(suspended.status, 401);
+      assert.equal((suspended.body['error'] as Record<string, string>)['code'], 'TENANT_SUSPENDED');
+
+      const shutdownRes = await fx.handle.shutdown('SIGTERM');
+      assert.equal(shutdownRes.serverClosed, true);
+      assert.equal(shutdownRes.timedOut, false);
+      assert.equal(shutdownRes.exitCode, 0);
+
+      await assert.rejects(() => fetch(`${fx.handle.baseUrl}/health/live`));
+    } finally {
+      await fx.cleanup();
+    }
+  });
+});

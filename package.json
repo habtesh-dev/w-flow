@@ -20,6 +20,7 @@
     "indexer:backfill": "tsx scripts/backfill-events.ts",
     "settler:start": "tsx apps/settler/src/main.ts",
     "keeper:start": "tsx apps/keeper/src/main.ts",
+    "api:start": "tsx apps/control-plane/src/main.ts",
     "test": "node --test poc/poc.test.mjs",
     "test:core": "tsx --test packages/core/test/*.test.ts",
     "test:db:unit": "tsx --test packages/db/test/numeric.test.ts packages/db/test/pool.test.ts",
@@ -32,7 +33,9 @@
     "test:settler:testnet": "tsx --test apps/settler/test/settler.testnet.test.ts",
     "test:keeper:unit": "tsx --test apps/keeper/test/keeper.unit.test.ts",
     "test:keeper:integration": "tsx --test apps/keeper/test/keeper.integration.test.ts",
-    "test:keeper:testnet": "tsx --test apps/keeper/test/keeper.testnet.test.ts"
+    "test:keeper:testnet": "tsx --test apps/keeper/test/keeper.testnet.test.ts",
+    "test:api:unit": "tsx --test apps/control-plane/test/control-plane.unit.test.ts",
+    "test:api:integration": "tsx --test apps/control-plane/test/control-plane.integration.test.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.5.0",

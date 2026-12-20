@@ -1,0 +1,593 @@
+openapi: 3.1.0
+info:
+  title: W-Flow Control-Plane API
+  version: 0.1.0
+  description: |
+    Tenant-isolated Control-Plane HTTP API for W-Flow Stellar smart-account deposit infrastructure.
+    Supports both self-hosted single-tenant and hosted multi-tenant deployments from a single codebase.
+
+    Security boundaries:
+    - Holds zero Stellar signing keys (never signs or submits Stellar transactions).
+    - All numeric u64/i128 identifiers and stroop amounts are serialized as canonical base-10 strings.
+    - All `/v1/*` endpoints require a scoped Bearer API key verified via peppered HMAC-SHA256.
+    - Settlements and vault health endpoints are strictly read-only; authorized sweeps execute exclusively via `apps/settler`.
+servers:
+  - url: http://127.0.0.1:3000
+    description: Local self-hosted development server (Stellar Testnet)
+security:
+  - BearerApiKey: []
+paths:
+  /health/live:
+    get:
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, deploymentMode, timestamp]
+                properties:
+                  status: { type: string, enum: [ok] }
+                  service: { type: string }
+                  deploymentMode: { type: string, enum: [self_hosted, hosted] }
+                  timestamp: { type: string, format: date-time }
+  /health/ready:
+    get:
+      summary: Readiness probe (PostgreSQL connectivity and migration 0004 check)
+      security: []
+      responses:
+        '200':
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, service, deploymentMode, timestamp]
+                properties:
+                  status: { type: string, enum: [ready] }
+                  service: { type: string }
+                  deploymentMode: { type: string, enum: [self_hosted, hosted] }
+                  timestamp: { type: string, format: date-time }
+        '503':
+          description: Database unavailable or required migration missing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, reason, timestamp]
+                properties:
+                  status: { type: string, enum: [not_ready] }
+                  reason: { type: string }
+                  timestamp: { type: string, format: date-time }
+  /v1/customers:
+    post:
+      summary: Create or idempotently retrieve a customer and CAP-84 W-address
+      description: |
+        Requires scope `customers:write`. Enforces Tier 2 W-address issuance safety gate
+        (verified Wasm hash, active unpaused vault, fresh health check) before minting a
+        CSPRNG non-zero u64 CAP-84 W-address.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 128
+          description: Optional tenant-scoped idempotency key (returns 409 if reused with different payload)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [externalRef]
+              properties:
+                externalRef:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                  description: Tenant-scoped external customer identifier
+                vaultId:
+                  type: string
+                  format: uuid
+                  description: Optional target vault UUID (required if tenant owns multiple active vaults)
+      responses:
+        '201':
+          description: Customer and CAP-84 W-address created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvisionCustomerResponse'
+        '200':
+          description: Idempotent replay of existing customer and CAP-84 W-address
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvisionCustomerResponse'
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '409':
+          $ref: '#/components/responses/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/ErrorResponse'
+        '503':
+          description: Vault failed Tier 2 W-address issuance safety gate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    get:
+      summary: List tenant customers (bounded keyset pagination)
+      description: Requires scope `customers:read`.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: status
+          in: query
+          schema: { type: string, enum: [ACTIVE, SUSPENDED] }
+        - name: externalRef
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Paginated list of customers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, limit]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Customer' }
+                  nextCursor: { type: [string, 'null'] }
+                  limit: { type: integer }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+  /v1/customers/{id}:
+    get:
+      summary: Get customer by ID with active CAP-84 deposit addresses
+      description: Requires scope `customers:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Customer details
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [customer]
+                properties:
+                  customer: { $ref: '#/components/schemas/Customer' }
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+  /v1/customers/{id}/deposit-address:
+    get:
+      summary: Get active CAP-84 W-address for a customer
+      description: Requires scope `customers:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: vaultId
+          in: query
+          required: false
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Customer deposit address
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [depositAddress]
+                properties:
+                  depositAddress: { $ref: '#/components/schemas/DepositAddress' }
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+  /v1/deposits:
+    get:
+      summary: List indexed deposits for the authenticated tenant
+      description: Requires scope `deposits:read`. Reflects exact persisted ledger state without mutating deposits.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: customerId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: vaultId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [CONFIRMED, QUARANTINED, SWEEP_QUEUED, SWEPT, MANUALLY_RESOLVED]
+        - name: classification
+          in: query
+          schema:
+            type: string
+            enum:
+              [
+                ATTRIBUTED,
+                DISABLED_ADDRESS_DEPOSIT,
+                UNATTRIBUTED_NO_MUXED_ID,
+                UNATTRIBUTED_UNKNOWN_ID,
+                OTHER_INCOMING_CREDIT,
+              ]
+        - name: sacContractId
+          in: query
+          schema: { type: string, pattern: '^C[A-Z2-7]{55}$' }
+      responses:
+        '200':
+          description: Paginated deposits
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, limit]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Deposit' }
+                  nextCursor: { type: [string, 'null'] }
+                  limit: { type: integer }
+  /v1/deposits/{id}:
+    get:
+      summary: Get indexed deposit by ID
+      description: Requires scope `deposits:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Deposit details
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deposit]
+                properties:
+                  deposit: { $ref: '#/components/schemas/Deposit' }
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+  /v1/settlements:
+    get:
+      summary: List settlement sweep batches (read-only)
+      description: Requires scope `settlements:read`. Sweeps cannot be triggered over this endpoint.
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - name: vaultId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum:
+              [
+                PREPARING,
+                SUBMITTING,
+                SUBMITTED,
+                CONFIRMED,
+                FAILED_RETRYABLE,
+                FAILED_TERMINAL,
+                RECONCILIATION_REQUIRED,
+              ]
+        - name: sacContractId
+          in: query
+          schema: { type: string, pattern: '^C[A-Z2-7]{55}$' }
+        - name: isRescue
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Paginated settlement batches
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, limit]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Settlement' }
+                  nextCursor: { type: [string, 'null'] }
+                  limit: { type: integer }
+  /v1/settlements/{id}:
+    get:
+      summary: Get settlement batch detail with immutable deposit membership and attempt history
+      description: Requires scope `settlements:read`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Settlement batch detail
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [settlement]
+                properties:
+                  settlement: { $ref: '#/components/schemas/SettlementDetail' }
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+  /v1/vaults/{id}/health:
+    get:
+      summary: Get read-only vault health, eligibility, indexer lag, settler backlog, and reconciliation status
+      description: Requires scope `vaults:read`. Never reports HEALTHY if vault is halted or reconciliation is missing/drifted.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Vault health snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [vault]
+                properties:
+                  vault: { $ref: '#/components/schemas/VaultHealth' }
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+  /v1/api-keys/rotate:
+    post:
+      summary: Rotate a tenant API key (returns new plaintext key once)
+      description: Requires scope `api_keys:manage` (operator role).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                keyId: { type: string, format: uuid }
+                revokePrevious: { type: boolean, default: true }
+                label: { type: [string, 'null'], maxLength: 128 }
+                expiresInSeconds: { type: integer, minimum: 60, maximum: 31536000 }
+      responses:
+        '201':
+          description: New API key issued (plaintext shown once)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [apiKey, keyId, keyPrefix, role, scopes, previousKeyId, previousRevoked, warning]
+                properties:
+                  apiKey: { type: string }
+                  keyId: { type: string, format: uuid }
+                  keyPrefix: { type: string }
+                  role: { type: string, enum: [reader, provisioner, operator] }
+                  scopes: { type: array, items: { type: string } }
+                  label: { type: [string, 'null'] }
+                  expiresAt: { type: [string, 'null'], format: date-time }
+                  previousKeyId: { type: string, format: uuid }
+                  previousRevoked: { type: boolean }
+                  warning: { type: string }
+  /v1/api-keys/{id}/revoke:
+    post:
+      summary: Immediately revoke a tenant-owned API key
+      description: Requires scope `api_keys:manage` (operator role).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason: { type: string, maxLength: 256 }
+      responses:
+        '200':
+          description: Key revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keyId, revokedAt, status]
+                properties:
+                  keyId: { type: string, format: uuid }
+                  revokedAt: { type: string, format: date-time }
+                  status: { type: string, enum: [REVOKED] }
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+components:
+  securitySchemes:
+    BearerApiKey:
+      type: http
+      scheme: bearer
+      bearerFormat: wflow_k_<12-hex-prefix>_<secret>
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string }
+  responses:
+    ErrorResponse:
+      description: Structured error response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, requestId]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            requestId: { type: string }
+            details: { type: object }
+    DepositAddress:
+      type: object
+      required: [id, customerId, vaultId, vaultContractId, networkPassphrase, muxedId, wAddress, status, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        customerId: { type: string, format: uuid }
+        vaultId: { type: string, format: uuid }
+        vaultContractId: { type: string, pattern: '^C[A-Z2-7]{55}$' }
+        networkPassphrase: { type: string }
+        muxedId: { type: string, pattern: '^[1-9][0-9]*$', description: 'Exact non-zero u64 decimal string' }
+        wAddress: { type: string, pattern: '^W[A-Z2-7]+$', description: 'CAP-84 Stellar W-address' }
+        status: { type: string, enum: [ACTIVE, DISABLED] }
+        createdAt: { type: string, format: date-time }
+    Customer:
+      type: object
+      required: [customerId, tenantId, externalRef, status, createdAt, updatedAt]
+      properties:
+        customerId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        externalRef: { type: string }
+        status: { type: string, enum: [ACTIVE, SUSPENDED] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        depositAddresses:
+          type: array
+          items: { $ref: '#/components/schemas/DepositAddress' }
+    ProvisionCustomerResponse:
+      type: object
+      required: [customer, depositAddress, idempotencyReplayed]
+      properties:
+        customer: { $ref: '#/components/schemas/Customer' }
+        depositAddress: { $ref: '#/components/schemas/DepositAddress' }
+        idempotencyReplayed: { type: boolean }
+    Deposit:
+      type: object
+      required: [depositId, eventId, vaultId, vaultContractId, networkPassphrase, sacContractId, classification, amountStroops, status, ledger, txHash, createdAt, updatedAt]
+      properties:
+        depositId: { type: string, format: uuid }
+        eventId: { type: string }
+        vaultId: { type: string, format: uuid }
+        vaultContractId: { type: string }
+        networkPassphrase: { type: string }
+        sacContractId: { type: string }
+        classification: { type: string }
+        customerId: { type: [string, 'null'], format: uuid }
+        depositAddressId: { type: [string, 'null'], format: uuid }
+        toMuxedId: { type: [string, 'null'], description: 'Exact u64 decimal string or null' }
+        amountStroops: { type: string, description: 'Exact positive i128 decimal string' }
+        status: { type: string }
+        sweepBatchId: { type: [string, 'null'], format: uuid }
+        ledger: { type: string, description: 'Exact u64 ledger sequence decimal string' }
+        txHash: { type: string, pattern: '^[0-9a-f]{64}$' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    Settlement:
+      type: object
+      required: [sweepBatchId, vaultId, vaultContractId, networkPassphrase, sacContractId, destinationAddress, expectedNonce, sweepId, amountStroops, isRescue, state, createdAt, updatedAt]
+      properties:
+        sweepBatchId: { type: string, format: uuid }
+        vaultId: { type: string, format: uuid }
+        vaultContractId: { type: string }
+        networkPassphrase: { type: string }
+        sacContractId: { type: string }
+        destinationAddress: { type: string }
+        expectedNonce: { type: string, description: 'Exact u64 decimal string' }
+        sweepId: { type: string, pattern: '^[0-9a-f]{64}$' }
+        amountStroops: { type: string, description: 'Exact positive i128 decimal string' }
+        isRescue: { type: boolean }
+        state: { type: string }
+        txHash: { type: [string, 'null'] }
+        timeoutLedger: { type: [string, 'null'] }
+        confirmedLedger: { type: [string, 'null'] }
+        vaultEventId: { type: [string, 'null'] }
+        feeStroops: { type: [string, 'null'] }
+        errorCode: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    SettlementDetail:
+      allOf:
+        - $ref: '#/components/schemas/Settlement'
+        - type: object
+          required: [deposits, attempts]
+          properties:
+            deposits:
+              type: array
+              items:
+                type: object
+                required: [depositId, amountStroops]
+                properties:
+                  depositId: { type: string, format: uuid }
+                  amountStroops: { type: string }
+            attempts:
+              type: array
+              items:
+                type: object
+                required: [attemptId, phase, outcome, createdAt]
+                properties:
+                  attemptId: { type: string, format: uuid }
+                  phase: { type: string }
+                  outcome: { type: string }
+                  rpcProviderId: { type: [string, 'null'] }
+                  txHash: { type: [string, 'null'] }
+                  observedChainLedger: { type: [string, 'null'] }
+                  observedOnChainNonce: { type: [string, 'null'] }
+                  vaultErrorCode: { type: [integer, 'null'] }
+                  createdAt: { type: string, format: date-time }
+    VaultHealth:
+      type: object
+      required: [vaultId, tenantId, networkPassphrase, contractId, expectedWasmHash, status, pausedOnChain, operationalStatus, eligibility, hasUnreconciledRescue, indexer, settler, tokens, checkedAt]
+      properties:
+        vaultId: { type: string, format: uuid }
+        tenantId: { type: string, format: uuid }
+        networkPassphrase: { type: string }
+        contractId: { type: string }
+        expectedWasmHash: { type: string }
+        lastVerifiedWasmHash: { type: [string, 'null'] }
+        status: { type: string, enum: [PENDING_ACTIVATION, ACTIVE, PAUSED, HALTED, RETIRED] }
+        pausedOnChain: { type: boolean }
+        haltReason: { type: [string, 'null'] }
+        lastHealthCheckAt: { type: [string, 'null'], format: date-time }
+        operationalStatus: { type: string, enum: [HEALTHY, DEGRADED, HALTED] }
+        eligibility: { type: object }
+        hasUnreconciledRescue: { type: boolean }
+        unreconciledRescue: { type: [object, 'null'] }
+        indexer: { type: object }
+        settler: { type: object }
+        tokens: { type: array, items: { type: object } }
+        checkedAt: { type: string, format: date-time }

@@ -25,6 +25,7 @@ Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKe
 2. **Persistent Event Indexer (`apps/indexer`):** Atomically ingests SAC (`transfer`, `mint`, `clawback`) and vault (`wflow_sweep`, `wflow_rescue`, `wflow_pause`) events with per-page checkpoint compare-and-swap, failover, backfill, and fail-closed quarantining of bare/unattributed/unknown deposits.
 3. **Recovery-First Settlement Worker (`apps/settler`):** Multi-vault scheduler with PostgreSQL advisory locks (`vault lock -> signer lock`), write-ahead transaction tracking (`PREPARING -> SUBMITTING -> SUBMITTED -> CONFIRMED`), explicit `simulateTransaction` / `restorePreamble` archival rejection, and independent raw-XDR validation inside a pluggable `VaultSigner`.
 4. **Read-Only Safety Keeper (`apps/keeper`):** Zero-signing-key monitor that cross-checks on-chain Wasm hash, roles, pause state, and balances across RPC providers, detects indexer/settler delays and out-of-band rescues, halts fail-closed on drift or disagreement, and never auto-resumes halted vaults.
+5. **Control-Plane HTTP API (`apps/control-plane`):** Zero-signing-key, tenant-isolated REST API (`openapi.yaml`) for idempotent customer and CAP-84 `W`-address provisioning, deposit and settlement visibility, vault health reporting, and API key rotation/revocation—supporting both `self_hosted` and `hosted` deployments from one codebase.
 
 ---
 
@@ -34,10 +35,11 @@ Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKe
 |---|---|---|
 | `contracts/wflow-vault` | Immutable Rust/Soroban `WFlowVault` v1 contract | On-chain auth enforcement |
 | `packages/core` | Zero-I/O TypeScript domain, CAP-84 codecs, exact `bigint` `u64`/`i128`, state machines, reconciliation | None |
-| `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0003`), advisory locks, repositories | None |
+| `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0004`), advisory locks, repositories | None |
 | `apps/indexer` | Read-only Stellar RPC event ingestion, attribution, quarantine, backfill | None (enforced at boot) |
 | `apps/settler` | Multi-vault recovery-first settlement worker & pluggable `VaultSigner` | Sweeper role only (Admin/Pauser forbidden) |
 | `apps/keeper` | Read-only safety monitor, multi-provider consensus checks, reconciliation & audited resume guard | None (enforced at boot) |
+| `apps/control-plane` | Tenant-isolated HTTP API for CAP-84 provisioning, deposits, settlements, vault health, and API key lifecycle | None (enforced at boot) |
 
 ---
 
@@ -77,7 +79,7 @@ npm install
 npm run demo:testnet
 ```
 
-`npm run demo:testnet` runs PostgreSQL migrations (`0001`–`0003`) and executes the live Stellar Testnet end-to-end verification using disposable in-memory Friendbot accounts (reusing the pinned `WFlowVault` v1 Wasm already live on Testnet, so no Rust toolchain or manual key setup is required).
+`npm run demo:testnet` runs PostgreSQL migrations (`0001`–`0004`) and executes the live Stellar Testnet end-to-end verification using disposable in-memory Friendbot accounts (reusing the pinned `WFlowVault` v1 Wasm already live on Testnet, so no Rust toolchain or manual key setup is required).
 
 ### What Judges Will Observe & How to Verify
 
@@ -96,12 +98,52 @@ Copy `.env.example` to `.env` (gitignored). Never commit real secrets or private
 | Variable | Purpose | Required For |
 |---|---|---|
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Local PostgreSQL `16.16` Docker container configuration | All DB commands |
-| `DATABASE_URL` | PostgreSQL connection string (`postgres://...`) | Migrations, Indexer, Settler, Keeper |
+| `DATABASE_URL` | PostgreSQL connection string (`postgres://...`) | Migrations, Indexer, Settler, Keeper, Control-Plane |
 | `PRIMARY_RPC_URL`, `SECONDARY_RPC_URL` | Stellar Soroban RPC endpoints (defaults to Testnet `https://soroban-testnet.stellar.org`) | Indexer, Settler, Keeper |
 | `INDEXER_*` | Poll interval, page limit, scan span, concurrency, catch-up lag | `apps/indexer` |
 | `SETTLER_*` | Network passphrase (Mainnet rejected), poll/drain timing, fee cap (`SETTLER_MAX_FEE_STROOPS`), batch/lag limits | `apps/settler` |
-| `SWEEPER_SECRET_KEY` | Disposable Testnet Sweeper signing key (isolated inside `LocalTestnetKeypairSigner`; forbidden in Indexer/Keeper) | `npm run settler:start` only |
+| `SWEEPER_SECRET_KEY` | Disposable Testnet Sweeper signing key (isolated inside `LocalTestnetKeypairSigner`; forbidden in Indexer/Keeper/Control-Plane) | `npm run settler:start` only |
 | `KEEPER_*` | Network passphrase (Mainnet rejected), poll/drain timing, indexer/settler staleness & provider-skew thresholds | `apps/keeper` |
+| `CONTROL_PLANE_*` | Deployment mode (`self_hosted` or `hosted`), bind host/port, TLS proxy flag, body size & rate limits, health/recon age bounds | `apps/control-plane` |
+| `CONTROL_PLANE_API_KEY_PEPPER` | Required `>= 32`-char secret used for peppered HMAC-SHA256 API key hashing (placeholders rejected at startup) | `npm run api:start` |
+
+---
+
+## Control-Plane HTTP API
+
+Start the API after applying migrations (`npm run db:migrate`) and setting `CONTROL_PLANE_API_KEY_PEPPER` in `.env`:
+
+```bash
+npm run api:start
+```
+
+- **Deployment Modes:** Set `CONTROL_PLANE_DEPLOYMENT_MODE=self_hosted` (default loopback bind, default tenant) or `hosted` (multi-tenant isolation; non-loopback binds require `CONTROL_PLANE_TRUST_TLS_PROXY=true` behind a TLS-terminating reverse proxy).
+- **OpenAPI Specification:** [`apps/control-plane/openapi.yaml`](apps/control-plane/openapi.yaml).
+- **Numeric Precision:** All `u64` (`muxedId`, `expectedNonce`, `ledger`) and `i128` (`amountStroops`) values are returned as canonical base-10 decimal strings.
+
+Example API requests (replace `<YOUR_API_KEY>` with a provisioned tenant Bearer key):
+
+```bash
+# Readiness probe
+curl -s http://127.0.0.1:3000/health/ready
+
+# Idempotently provision a customer and CAP-84 W-address
+curl -s -X POST http://127.0.0.1:3000/v1/customers \
+  -H "Authorization: Bearer <YOUR_API_KEY>" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: cust-alice-001" \
+  -d '{"externalRef":"alice-001"}'
+
+# List indexed deposits (paginated)
+curl -s "http://127.0.0.1:3000/v1/deposits?limit=20" \
+  -H "Authorization: Bearer <YOUR_API_KEY>"
+
+# Inspect settlement batches (read-only) and vault health
+curl -s "http://127.0.0.1:3000/v1/settlements?limit=20" \
+  -H "Authorization: Bearer <YOUR_API_KEY>"
+curl -s "http://127.0.0.1:3000/v1/vaults/<VAULT_UUID>/health" \
+  -H "Authorization: Bearer <YOUR_API_KEY>"
+```
 
 ---
 
@@ -113,6 +155,7 @@ Run individual long-running services in separate terminals after migrations:
 npm run indexer:start
 npm run settler:start
 npm run keeper:start
+npm run api:start
 ```
 
 Deterministic offline & PostgreSQL `16.16` verification commands:
@@ -129,6 +172,8 @@ npm run test:settler:unit
 npm run test:settler:integration
 npm run test:keeper:unit
 npm run test:keeper:integration
+npm run test:api:unit
+npm run test:api:integration
 ```
 
 Additional opt-in live Stellar Testnet suites (disposable Friendbot accounts only):
@@ -143,10 +188,10 @@ npm run test:keeper:testnet
 
 ## Security Boundaries & Current Limitations
 
-- **Testnet Only (Not Production-Audited):** Mainnet (`Networks.PUBLIC`) is rejected at startup in `apps/settler`, `apps/keeper`, and `LocalTestnetKeypairSigner`. No external third-party security audit has been completed.
-- **Role & Key Isolation:** `apps/indexer` and `apps/keeper` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and validates complete raw XDR envelopes before signing.
+- **Testnet Only (Not Production-Audited):** Mainnet (`Networks.PUBLIC`) is rejected at startup in `apps/settler`, `apps/keeper`, `apps/control-plane`, and `LocalTestnetKeypairSigner`. No external third-party security audit has been completed.
+- **Role & Key Isolation:** `apps/indexer`, `apps/keeper`, and `apps/control-plane` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and validates complete raw XDR envelopes before signing.
 - **Database Halt vs. On-Chain Actions:** `apps/keeper` is strictly read-only on-chain—its halts and audited operator resume helper (`recordControlledOperatorVaultResume`) control PostgreSQL operational state and audit logs. On-chain `pause()`, `unpause()`, `rescue_token()`, and TTL extensions remain separate out-of-band governance actions.
-- **Deferred Scope:** Control-Plane HTTP API (customer/W-address provisioning and operator endpoints), external KMS/HSM `VaultSigner`, and web dashboard are not implemented in this milestone.
+- **Deferred Scope:** External KMS/HSM `VaultSigner`, client TypeScript SDK, webhook delivery, hosted billing/tenant onboarding UI, and web dashboard are not implemented in this milestone.
 
 ---
 
