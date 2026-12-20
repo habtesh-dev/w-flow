@@ -151,11 +151,16 @@ async function readSacBalance(
 describe('apps/settler opt-in LIVE Stellar Testnet E2E verification (Phase 3D.3)', () => {
   it('executes real CAP-84 W-address deposit -> persistent indexer -> SettlementScheduler sweep -> confirmation -> restart recovery on Stellar Testnet', async () => {
     const manifest = loadWasmManifest(MANIFEST_PATH);
-    const wasmBytes = fs.readFileSync(path.resolve(ROOT_DIR, manifest.wasmPath));
-    const localSha = crypto.createHash('sha256').update(wasmBytes).digest('hex');
-    assert.equal(localSha, manifest.expectedWasmSha256);
-    assert.equal(localSha, PINNED_WFLOW_VAULT_WASM_SHA256);
-    assert.equal(wasmBytes.length, manifest.expectedWasmSizeBytes);
+    assert.equal(manifest.expectedWasmSha256, PINNED_WFLOW_VAULT_WASM_SHA256);
+    const localWasmPath = path.resolve(ROOT_DIR, manifest.wasmPath);
+    const localWasmExists = fs.existsSync(localWasmPath);
+    let wasmBytes: Buffer | null = null;
+    if (localWasmExists) {
+      wasmBytes = fs.readFileSync(localWasmPath);
+      const localSha = crypto.createHash('sha256').update(wasmBytes).digest('hex');
+      assert.equal(localSha, manifest.expectedWasmSha256);
+      assert.equal(wasmBytes.length, manifest.expectedWasmSizeBytes);
+    }
 
     const server = new rpc.Server(TESTNET_RPC_URL);
     const xlmSac = parseContractId(Asset.native().contractId(Networks.TESTNET));
@@ -172,17 +177,34 @@ describe('apps/settler opt-in LIVE Stellar Testnet E2E verification (Phase 3D.3)
       await fundWithFriendbot(server, kp.publicKey());
     }
 
-    // 1. Ensure pinned WFlowVault v1 Wasm is live on Testnet and instantiate disposable vault contract
-    const uploadAcct = await server.getAccount(adminKp.publicKey());
-    const uploadRes = await prepareSignSubmit(
-      server,
-      adminKp,
-      new TransactionBuilder(uploadAcct, { fee: '100000', networkPassphrase: Networks.TESTNET })
-        .addMemo(Memo.none())
-        .addOperation(Operation.uploadContractWasm({ wasm: wasmBytes }))
-        .setTimeout(60)
-        .build(),
+    // 1. Reuse already-uploaded pinned WFlowVault v1 Wasm on Testnet (so clean clones need ZERO Rust),
+    //    or upload local compiled Wasm if the on-chain ContractCode entry is absent.
+    const wasmCodeKey = xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({
+        hash: Buffer.from(manifest.expectedWasmSha256, 'hex'),
+      }),
     );
+    const codeEntries = await server.getLedgerEntries(wasmCodeKey);
+    let uploadRes: { txHash: string; ledger: number } | { reusedOnChainWasm: true; wasmSha256: string };
+    if (codeEntries.entries.length > 0) {
+      uploadRes = { reusedOnChainWasm: true, wasmSha256: manifest.expectedWasmSha256 };
+    } else {
+      if (!wasmBytes) {
+        throw new Error(
+          `Pinned Wasm ${manifest.expectedWasmSha256} is not currently live on Testnet and ${localWasmPath} is missing; run 'stellar contract build' first.`,
+        );
+      }
+      const uploadAcct = await server.getAccount(adminKp.publicKey());
+      uploadRes = await prepareSignSubmit(
+        server,
+        adminKp,
+        new TransactionBuilder(uploadAcct, { fee: '100000', networkPassphrase: Networks.TESTNET })
+          .addMemo(Memo.none())
+          .addOperation(Operation.uploadContractWasm({ wasm: wasmBytes }))
+          .setTimeout(60)
+          .build(),
+      );
+    }
 
     const salt = crypto.randomBytes(32);
     const vaultContractId = parseContractId(deriveContractId(adminKp.publicKey(), salt));
@@ -694,7 +716,7 @@ describe('apps/settler opt-in LIVE Stellar Testnet E2E verification (Phase 3D.3)
           network: Networks.TESTNET,
           rpcUrl: TESTNET_RPC_URL,
           wasmSha256: wasmSnap.wasmHash,
-          wasmSizeBytes: wasmBytes.length,
+          wasmSizeBytes: wasmBytes?.length ?? manifest.expectedWasmSizeBytes,
           vaultContractId,
           xlmSacContractId: xlmSac,
           treasuryAddress: treasuryKp.publicKey(),
