@@ -71,12 +71,13 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
     assert.equal(row.data_checksums, 'on');
   });
 
-  it('applies 0001, 0002, and 0003 cleanly, preserves 0001/0002 checksums, enforces same-vault destination FK, and is idempotent on re-run', async () => {
+  it('applies 0001 through 0004 cleanly, preserves 0001/0002/0003 checksums, enforces same-vault destination FK, and is idempotent on re-run', async () => {
     const first = await runMigrations(testPool, MIGRATIONS_DIR);
     assert.deepEqual(first.applied, [
       '0001_init.sql',
       '0002_indexer_metadata.sql',
       '0003_settler_audit.sql',
+      '0004_control_plane_tenants.sql',
     ]);
     assert.deepEqual(first.alreadyApplied, []);
 
@@ -92,7 +93,11 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
       byVersion.get('0002_indexer_metadata.sql'),
       '055780a5be5fa91b658c293a63acb5a0ce3574a7d98203da54b638f8bbcb21f4',
     );
-    assert.match(byVersion.get('0003_settler_audit.sql') ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(
+      byVersion.get('0003_settler_audit.sql'),
+      'fc4b5c2e16bfccf6366b4b709ef46d6befa1185047733bb207f0c82f87c5fb5c',
+    );
+    assert.match(byVersion.get('0004_control_plane_tenants.sql') ?? '', /^[0-9a-f]{64}$/);
 
     const second = await runMigrations(testPool, MIGRATIONS_DIR);
     assert.deepEqual(second.applied, []);
@@ -100,6 +105,7 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
       '0001_init.sql',
       '0002_indexer_metadata.sql',
       '0003_settler_audit.sql',
+      '0004_control_plane_tenants.sql',
     ]);
   });
 
