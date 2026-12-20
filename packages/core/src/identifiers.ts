@@ -182,6 +182,17 @@ export function deriveSignerAccountLockKey(signerPublicKey: string | AccountAddr
   return digestToSignedInt64LockKey(`wflow:lock:signer:v1:${validAccount}`);
 }
 
+/**
+ * Deterministic PostgreSQL signed 64-bit advisory lock key for single-writer per-vault Keeper checks.
+ * Domain-separated from Settler, Indexer stream, Signer, and Migration lock keys.
+ */
+export function deriveVaultKeeperLockKey(vaultId: string): bigint {
+  if (typeof vaultId !== 'string' || vaultId.trim().length === 0) {
+    throw new InvariantViolationError('vaultId must be a non-empty string');
+  }
+  return digestToSignedInt64LockKey(`wflow:lock:keeper:v1:${vaultId.trim()}`);
+}
+
 export interface BatchMembershipInput {
   readonly depositId: string;
   readonly amountStroops: PositiveI128 | bigint;

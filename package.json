@@ -18,6 +18,7 @@
     "indexer:start": "tsx apps/indexer/src/main.ts",
     "indexer:backfill": "tsx scripts/backfill-events.ts",
     "settler:start": "tsx apps/settler/src/main.ts",
+    "keeper:start": "tsx apps/keeper/src/main.ts",
     "test": "node --test poc/poc.test.mjs",
     "test:core": "tsx --test packages/core/test/*.test.ts",
     "test:db:unit": "tsx --test packages/db/test/numeric.test.ts packages/db/test/pool.test.ts",
@@ -27,7 +28,10 @@
     "test:indexer:testnet": "tsx --test apps/indexer/test/indexer.testnet.test.ts",
     "test:settler:unit": "tsx --test apps/settler/test/config-signer.test.ts apps/settler/test/tx-builder-rpc.test.ts apps/settler/test/scheduler.test.ts",
     "test:settler:integration": "tsx --test apps/settler/test/settler.integration.test.ts apps/settler/test/scheduler.integration.test.ts",
-    "test:settler:testnet": "tsx --test apps/settler/test/settler.testnet.test.ts"
+    "test:settler:testnet": "tsx --test apps/settler/test/settler.testnet.test.ts",
+    "test:keeper:unit": "tsx --test apps/keeper/test/keeper.unit.test.ts",
+    "test:keeper:integration": "tsx --test apps/keeper/test/keeper.integration.test.ts",
+    "test:keeper:testnet": "tsx --test apps/keeper/test/keeper.testnet.test.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.5.0",
