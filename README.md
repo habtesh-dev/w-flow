@@ -1,40 +1,121 @@
 # W-Flow
 
-Open-source Stellar Protocol 30 / CAP-84 payment deposit identification and settlement infrastructure.
+**W-Flow — Deposit infrastructure for Stellar smart accounts.**
 
-W-Flow assigns deterministic CAP-84 `W`-addresses backed by an immutable Soroban `WFlowVault` contract so customer SAC deposits require no memo, are persistently indexed and attributed in PostgreSQL, and are swept to allowlisted treasury destinations under strict role separation and on-chain replay protection.
+Open-source Stellar Protocol 30 / CAP-84 deposit identification, persistent event indexing, automated settlement, and read-only safety monitoring for developers and fintech businesses.
+
+---
+
+## Who W-Flow Is For
+
+- **Stellar fintechs and payment providers** receiving customer SAC token deposits without forcing users to attach error-prone Stellar memos.
+- **Soroban smart-account and wallet applications** needing deterministic per-customer deposit routing into a shared vault contract.
+- **Custodial platforms and exchanges** migrating from single-account memo routing to contract-level custody controls, allowlists, and auditable reconciliation.
+- **Infrastructure developers** who want an open-source, restart-safe PostgreSQL indexer, settlement worker, and safety monitor rather than building ad-hoc RPC polling scripts.
+
+*Validation status:* W-Flow addresses a documented Stellar ecosystem workflow gap (memo-less customer attribution and safe custody sweep automation on Soroban). No external customer deployments, pilot commitments, or commercial partnerships are claimed at this stage.
+
+---
+
+## What W-Flow Adds Beyond Native CAP-84
+
+Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKey` muxed contract addresses) and emits `to_muxed_id` inside Stellar Asset Contract (SAC) transfer events. W-Flow builds **on top of** native CAP-84 rather than replacing it, adding the operational custody and settlement layer required to use `W`-addresses safely:
+
+1. **Immutable `WFlowVault` Custody Contract (`contracts/wflow-vault`):** Separates Admin, Sweeper, and Pauser roles, enforces hard-capped token/destination allowlists, fixed-window sweep limits, monotonic `SweepNonce`, and persistent `UsedSweepId` replay protection.
+2. **Persistent Event Indexer (`apps/indexer`):** Atomically ingests SAC (`transfer`, `mint`, `clawback`) and vault (`wflow_sweep`, `wflow_rescue`, `wflow_pause`) events with per-page checkpoint compare-and-swap, failover, backfill, and fail-closed quarantining of bare/unattributed/unknown deposits.
+3. **Recovery-First Settlement Worker (`apps/settler`):** Multi-vault scheduler with PostgreSQL advisory locks (`vault lock -> signer lock`), write-ahead transaction tracking (`PREPARING -> SUBMITTING -> SUBMITTED -> CONFIRMED`), explicit `simulateTransaction` / `restorePreamble` archival rejection, and independent raw-XDR validation inside a pluggable `VaultSigner`.
+4. **Read-Only Safety Keeper (`apps/keeper`):** Zero-signing-key monitor that cross-checks on-chain Wasm hash, roles, pause state, and balances across RPC providers, detects indexer/settler delays and out-of-band rescues, halts fail-closed on drift or disagreement, and never auto-resumes halted vaults.
+
+---
 
 ## Architecture
 
-- **`contracts/wflow-vault`** — Immutable Rust/Soroban `WFlowVault` v1 contract enforcing separated Admin, Sweeper, and Pauser roles, token/destination allowlists, fixed-window sweep limits, monotonic `SweepNonce`, and persistent `UsedSweepId` replay protection.
-- **`packages/core`** — Zero-I/O TypeScript domain layer for CAP-84 `W`-address encoding/decoding, exact `bigint` `u64`/`i128` arithmetic, Protocol 30 SAC & vault event codecs, deposit/batch state machines, and accounting reconciliation.
-- **`packages/db`** — PostgreSQL 16+ schema, checksum-verified forward-only migrations (`db/migrations/`), advisory locking, and atomic indexer/settler repositories.
-- **`apps/indexer`** — Read-only persistent Stellar RPC event indexer with atomic cursor progression, failover, backfill, and zero signing keys.
-- **`apps/settler`** — Multi-vault operational settlement worker with recovery-first orchestration, pluggable `VaultSigner` independent XDR validation, bounded concurrency, and graceful `SIGINT`/`SIGTERM` shutdown draining.
+| Component | Responsibility | Signing Keys |
+|---|---|---|
+| `contracts/wflow-vault` | Immutable Rust/Soroban `WFlowVault` v1 contract | On-chain auth enforcement |
+| `packages/core` | Zero-I/O TypeScript domain, CAP-84 codecs, exact `bigint` `u64`/`i128`, state machines, reconciliation | None |
+| `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0003`), advisory locks, repositories | None |
+| `apps/indexer` | Read-only Stellar RPC event ingestion, attribution, quarantine, backfill | None (enforced at boot) |
+| `apps/settler` | Multi-vault recovery-first settlement worker & pluggable `VaultSigner` | Sweeper role only (Admin/Pauser forbidden) |
+| `apps/keeper` | Read-only safety monitor, multi-provider consensus checks, reconciliation & audited resume guard | None (enforced at boot) |
 
-## Prerequisites
+---
+
+## Verified Stellar Testnet Deployment
+
+All contracts below run the exact immutable `WFlowVault` v1 Wasm pinned in [`contracts/wflow-vault/wasm-manifest.json`](contracts/wflow-vault/wasm-manifest.json):
+
+- **Network:** Stellar Testnet (`Test SDF Network ; September 2015`)
+- **Pinned `WFlowVault` v1 Wasm SHA-256:** `528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003` (`16,524` bytes)
+- **Official Testnet Native XLM SAC:** `CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC`
+- **Verified Settlement E2E Vault Contract ID:** [`CBY4SRMJIDYBQT52DPHST4IKSJQIUBB2KY4YLHWEGJN4HC2BUOBEEV3W`](https://stellar.expert/explorer/testnet/contract/CBY4SRMJIDYBQT52DPHST4IKSJQIUBB2KY4YLHWEGJN4HC2BUOBEEV3W)
+  - Deploy Vault (ledger `6353437`): [`4dbf4198...a0eaaf8b`](https://stellar.expert/explorer/testnet/tx/4dbf419817db272f7a2dac59525457fec7ef4ada39066e553fae6224a0eaaf8b)
+  - CAP-84 `W`-Address Deposit #1 — `25,000,000` stroops, `Memo.none()`, `u64` muxed ID `9007199254741007` (ledger `6353440`): [`255c5e43...cb558d240`](https://stellar.expert/explorer/testnet/tx/255c5e4375aa641d44bc255d7cf2b9570e62c363edbf9d899bd44e6cb558d240)
+  - Bare Deposit — `5,000,000` stroops quarantined, never swept (ledger `6353442`): [`60b3cb9e...654d33aa`](https://stellar.expert/explorer/testnet/tx/60b3cb9e1e8dad12bd8610b2d607ba9c2bf3c544a7514cb7a1bdb8ca654d33aa)
+  - Authorized Sweep #1 — `nonce = 0`, `25,000,000` stroops to Treasury (ledger `6353447`): [`656a3acd...2ae68622`](https://stellar.expert/explorer/testnet/tx/656a3acd5ce29887252c4acfaca101956b28c0a523b812ce27c780be2ae68622)
+  - Restart-Verified Sweep #2 — `nonce = 1`, `15,000,000` stroops to Treasury (ledger `6353454`): [`d39062b3...79568614`](https://stellar.expert/explorer/testnet/tx/d39062b3eb463873d2abbc5e44f4f297c710f20e9e4ab52c92461aff79568614)
+- **Verified Keeper Rescue-Detection Vault Contract ID:** [`CC5ZK7DIJZ6GNPKYREFV4PXEU5RONCF54OILOPJARNT33VAHEW6L7ST6`](https://stellar.expert/explorer/testnet/contract/CC5ZK7DIJZ6GNPKYREFV4PXEU5RONCF54OILOPJARNT33VAHEW6L7ST6)
+  - CAP-84 Deposit (`20,000,000` stroops, ledger `6354029`): [`d5133a9f...6e08b421`](https://stellar.expert/explorer/testnet/tx/d5133a9f4c0a5e059c6a5830b407461a86c0c9adeccd93788fcc66db6e08b421)
+  - Out-of-Band Admin Rescue (`5,000,000` stroops, ledger `6354031`) detected & halted by Keeper: [`ab3360af...96a27bb8`](https://stellar.expert/explorer/testnet/tx/ab3360af4cbeec25a23716cf3c8f0471755ff73b69e62eb7be53cc6996a27bb8)
+
+---
+
+## How to Run the Demo
+
+### Prerequisites
 
 - Node.js `>= 22.12.0` (pinned target: Node.js 24 LTS in `.nvmrc`)
-- Docker Desktop (PostgreSQL `16.16` via `docker-compose.yml`)
-- Optional for contract work: Rust `1.100.1` (`wasm32v1-none`) & Stellar CLI `30.0.1` (`rust-toolchain.toml`)
+- Docker Desktop (runs PostgreSQL `16.16` via `docker-compose.yml`)
+- Optional (only needed to recompile the Rust contract): Rust `1.100.1` (`wasm32v1-none`) and Stellar CLI `30.0.1` (`rust-toolchain.toml`)
 
-## Quickstart (Local Testnet Development)
+### One-Command Live Stellar Testnet Demo
 
 ```bash
 cp .env.example .env
 docker compose up -d --wait
 npm install
-npm run db:migrate
+npm run demo:testnet
 ```
 
-Run services in separate terminals (never place privileged Admin/Pauser keys or real funds in `.env`):
+`npm run demo:testnet` runs PostgreSQL migrations (`0001`–`0003`) and executes the live Stellar Testnet end-to-end verification using disposable in-memory Friendbot accounts (reusing the pinned `WFlowVault` v1 Wasm already live on Testnet, so no Rust toolchain or manual key setup is required).
+
+### What Judges Will Observe & How to Verify
+
+1. **On-Chain Identity:** Instantiates a fresh `WFlowVault` v1 contract on Stellar Testnet and independently asserts its live on-chain `ContractInstance` Wasm hash equals `528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003`.
+2. **Memo-less CAP-84 Deposit & Quarantine:** Sends a `25,000,000`-stroop XLM SAC deposit to a CAP-84 `W`-address (`u64` customer ID `9007199254741007 > 2^53`, `Memo.none()`) and a `5,000,000`-stroop bare deposit directly to the vault `C`-address.
+3. **Indexing & Attribution:** Runs `apps/indexer` (`StreamScheduler`) against live Testnet RPC, decoding `to_muxed_id`, attributing the `25,000,000` deposit (`CONFIRMED`), and quarantining the bare `5,000,000` deposit (`QUARANTINED`).
+4. **Authorized Settlement & Accounting:** Runs `apps/settler` (`startSettlerService` + `SettlementScheduler`), verifying pre-flight reconciliation (`MATCH`, `delta = 0`), executing `WFlowVault::sweep` (`nonce = 0`), confirming the `+25,000,000`-stroop Treasury balance increase, leaving the `5,000,000` quarantined deposit untouched in the vault, and verifying zero signed XDR or secrets in PostgreSQL.
+5. **Restart & Recovery:** Sends a second `15,000,000`-stroop CAP-84 deposit, stops the settler while the `nonce = 1` sweep is `SUBMITTED`, restarts a fresh settler instance, verifies zero duplicate batches (`sweep_nonce = 2`, total Treasury increase `+40,000,000` stroops), and prints a `TESTNET_E2E_EVIDENCE_JSON` block whose transaction hashes and contract ID can be inspected directly on [Stellar Expert Testnet](https://stellar.expert/explorer/testnet).
+
+---
+
+## Environment Variables
+
+Copy `.env.example` to `.env` (gitignored). Never commit real secrets or private keys.
+
+| Variable | Purpose | Required For |
+|---|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `POSTGRES_PORT` | Local PostgreSQL `16.16` Docker container configuration | All DB commands |
+| `DATABASE_URL` | PostgreSQL connection string (`postgres://...`) | Migrations, Indexer, Settler, Keeper |
+| `PRIMARY_RPC_URL`, `SECONDARY_RPC_URL` | Stellar Soroban RPC endpoints (defaults to Testnet `https://soroban-testnet.stellar.org`) | Indexer, Settler, Keeper |
+| `INDEXER_*` | Poll interval, page limit, scan span, concurrency, catch-up lag | `apps/indexer` |
+| `SETTLER_*` | Network passphrase (Mainnet rejected), poll/drain timing, fee cap (`SETTLER_MAX_FEE_STROOPS`), batch/lag limits | `apps/settler` |
+| `SWEEPER_SECRET_KEY` | Disposable Testnet Sweeper signing key (isolated inside `LocalTestnetKeypairSigner`; forbidden in Indexer/Keeper) | `npm run settler:start` only |
+| `KEEPER_*` | Network passphrase (Mainnet rejected), poll/drain timing, indexer/settler staleness & provider-skew thresholds | `apps/keeper` |
+
+---
+
+## Running Services & Full Verification Suite
+
+Run individual long-running services in separate terminals after migrations:
 
 ```bash
 npm run indexer:start
 npm run settler:start
+npm run keeper:start
 ```
 
-## Verification Commands
+Deterministic offline & PostgreSQL `16.16` verification commands:
 
 ```bash
 npm run typecheck
@@ -46,20 +127,31 @@ npm run test:indexer:unit
 npm run test:indexer:integration
 npm run test:settler:unit
 npm run test:settler:integration
+npm run test:keeper:unit
+npm run test:keeper:integration
 ```
 
-Opt-in live Stellar Testnet verification suites (disposable Friendbot accounts only):
+Additional opt-in live Stellar Testnet suites (disposable Friendbot accounts only):
 
 ```bash
 npm run test:indexer:testnet
 npm run test:settler:testnet
+npm run test:keeper:testnet
 ```
 
-## Documentation
+---
 
-- Engineering reports & phase plans: `docs/engineering/` and `docs/`
-- Security reviews & audits: `docs/security/` and `docs/`
+## Security Boundaries & Current Limitations
 
-## License
+- **Testnet Only (Not Production-Audited):** Mainnet (`Networks.PUBLIC`) is rejected at startup in `apps/settler`, `apps/keeper`, and `LocalTestnetKeypairSigner`. No external third-party security audit has been completed.
+- **Role & Key Isolation:** `apps/indexer` and `apps/keeper` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and validates complete raw XDR envelopes before signing.
+- **Database Halt vs. On-Chain Actions:** `apps/keeper` is strictly read-only on-chain—its halts and audited operator resume helper (`recordControlledOperatorVaultResume`) control PostgreSQL operational state and audit logs. On-chain `pause()`, `unpause()`, `rescue_token()`, and TTL extensions remain separate out-of-band governance actions.
+- **Deferred Scope:** Control-Plane HTTP API (customer/W-address provisioning and operator endpoints), external KMS/HSM `VaultSigner`, and web dashboard are not implemented in this milestone.
 
-Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE).
+---
+
+## Documentation & License
+
+- Engineering reports: `docs/engineering/`
+- Architecture and design records: `docs/`
+- Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)).
