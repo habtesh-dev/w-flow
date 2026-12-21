@@ -35,7 +35,7 @@ Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKe
 |---|---|---|
 | `contracts/wflow-vault` | Immutable Rust/Soroban `WFlowVault` v1 contract | On-chain auth enforcement |
 | `packages/core` | Zero-I/O TypeScript domain, CAP-84 codecs, exact `bigint` `u64`/`i128`, state machines, reconciliation | None |
-| `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0004`), advisory locks, repositories | None |
+| `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0005`, including `0005_security_reconciliation_hardening.sql`), advisory locks, repositories | None |
 | `apps/indexer` | Read-only Stellar RPC event ingestion, attribution, quarantine, backfill | None (enforced at boot) |
 | `apps/settler` | Multi-vault recovery-first settlement worker & pluggable `VaultSigner` | Sweeper role only (Admin/Pauser forbidden) |
 | `apps/keeper` | Read-only safety monitor, multi-provider consensus checks, reconciliation & audited resume guard | None (enforced at boot) |
@@ -79,7 +79,7 @@ npm install
 npm run demo:testnet
 ```
 
-`npm run demo:testnet` runs PostgreSQL migrations (`0001`–`0004`) and executes the live Stellar Testnet end-to-end verification using disposable in-memory Friendbot accounts (reusing the pinned `WFlowVault` v1 Wasm already live on Testnet, so no Rust toolchain or manual key setup is required).
+`npm run demo:testnet` runs `npm run db:migrate` (applying PostgreSQL migrations `0001`–`0005`, including `0005_security_reconciliation_hardening.sql`) and executes the live Stellar Testnet end-to-end verification using disposable in-memory Friendbot accounts (reusing the pinned `WFlowVault` v1 Wasm already live on Testnet, so no Rust toolchain or manual key setup is required).
 
 ### What Judges Will Observe & How to Verify
 
@@ -104,7 +104,7 @@ Copy `.env.example` to `.env` (gitignored). Never commit real secrets or private
 | `SETTLER_*` | Network passphrase (Mainnet rejected), poll/drain timing, fee cap (`SETTLER_MAX_FEE_STROOPS`), batch/lag limits | `apps/settler` |
 | `SWEEPER_SECRET_KEY` | Disposable Testnet Sweeper signing key (isolated inside `LocalTestnetKeypairSigner`; forbidden in Indexer/Keeper/Control-Plane) | `npm run settler:start` only |
 | `KEEPER_*` | Network passphrase (Mainnet rejected), poll/drain timing, indexer/settler staleness & provider-skew thresholds | `apps/keeper` |
-| `CONTROL_PLANE_*` | Deployment mode (`self_hosted` or `hosted`), bind host/port, TLS proxy flag, body size & rate limits, health/recon age bounds | `apps/control-plane` |
+| `CONTROL_PLANE_*` | Deployment mode (`self_hosted` or `hosted`), bind host/port, proxy trust (`CONTROL_PLANE_TRUST_TLS_PROXY`, `CONTROL_PLANE_TRUSTED_PROXY_HOPS`, `CONTROL_PLANE_TRUSTED_PROXY_IPS`), body size, isolated rate limits (`CONTROL_PLANE_RATE_LIMIT_MAX`, `CONTROL_PLANE_IP_RATE_LIMIT_MAX`, `CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX`, `CONTROL_PLANE_RATE_LIMIT_WINDOW_MS`), and health/recon age bounds | `apps/control-plane` |
 | `CONTROL_PLANE_API_KEY_PEPPER` | Required `>= 32`-char secret used for peppered HMAC-SHA256 API key hashing (placeholders rejected at startup) | `npm run api:start` |
 
 ---
@@ -117,7 +117,7 @@ Start the API after applying migrations (`npm run db:migrate`) and setting `CONT
 npm run api:start
 ```
 
-- **Deployment Modes:** Set `CONTROL_PLANE_DEPLOYMENT_MODE=self_hosted` (default loopback bind, default tenant) or `hosted` (multi-tenant isolation; non-loopback binds require `CONTROL_PLANE_TRUST_TLS_PROXY=true` behind a TLS-terminating reverse proxy).
+- **Deployment Modes & Proxy Trust:** Set `CONTROL_PLANE_DEPLOYMENT_MODE=self_hosted` (default loopback bind, default tenant) or `hosted` (multi-tenant isolation). Non-loopback binds in `hosted` mode require trusted TLS proxy mode (`CONTROL_PLANE_TRUST_TLS_PROXY=true`) behind a TLS-terminating reverse proxy. Whenever `CONTROL_PLANE_TRUST_TLS_PROXY=true`, `CONTROL_PLANE_TRUSTED_PROXY_IPS` is mandatory and must list the exact canonical IPv4/IPv6 addresses of the direct reverse-proxy peers (exact IPs only, no CIDR; missing or empty allowlists fail closed at startup), and `CONTROL_PLANE_TRUSTED_PROXY_HOPS` (`>= 1`) must match the actual proxy chain appending to `X-Forwarded-For`.
 - **OpenAPI Specification:** [`apps/control-plane/openapi.yaml`](apps/control-plane/openapi.yaml).
 - **Numeric Precision:** All `u64` (`muxedId`, `expectedNonce`, `ledger`) and `i128` (`amountStroops`) values are returned as canonical base-10 decimal strings.
 
