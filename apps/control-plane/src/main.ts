@@ -7,7 +7,7 @@ import pino, { type Logger } from 'pino';
 import type { HexSha256 } from '../../../packages/core/src/index.js';
 import { createDbPool } from '../../../packages/db/src/index.js';
 import { type ControlPlaneConfig, loadControlPlaneConfig } from './config.js';
-import { ControlPlaneRateLimiter } from './rate-limit.js';
+import { ControlPlaneRateLimiter, InFlightAuthLimiter } from './rate-limit.js';
 import { REQUIRED_CONTROL_PLANE_MIGRATION, createControlPlaneServer } from './server.js';
 
 export class ControlPlaneStartupError extends Error {
@@ -46,6 +46,8 @@ export interface StartControlPlaneServiceOptions {
   readonly apiKeyRateLimiter?: ControlPlaneRateLimiter;
   readonly unauthRateLimiter?: ControlPlaneRateLimiter;
   readonly ipRateLimiter?: ControlPlaneRateLimiter;
+  readonly inFlightAuthLimiter?: InFlightAuthLimiter;
+  readonly maxConcurrentAuthPerIp?: number;
   readonly nowFn?: () => number;
   readonly skipMigrationCheck?: boolean;
   readonly registerSignalHandlers?: boolean;
@@ -143,6 +145,10 @@ export async function startControlPlaneService(
     ...(options.apiKeyRateLimiter ? { apiKeyRateLimiter: options.apiKeyRateLimiter } : {}),
     ...(options.unauthRateLimiter ? { unauthRateLimiter: options.unauthRateLimiter } : {}),
     ...(options.ipRateLimiter ? { ipRateLimiter: options.ipRateLimiter } : {}),
+    ...(options.inFlightAuthLimiter ? { inFlightAuthLimiter: options.inFlightAuthLimiter } : {}),
+    ...(options.maxConcurrentAuthPerIp !== undefined
+      ? { maxConcurrentAuthPerIp: options.maxConcurrentAuthPerIp }
+      : {}),
     ...(options.nowFn ? { nowFn: options.nowFn } : {}),
   });
   server.headersTimeout = 15_000;

@@ -370,10 +370,11 @@ export async function haltVaultForKeeperSafety(
     const cur = await tx.query<{
       status: string;
       halt_reason: string | null;
+      halt_seq: string | null;
       last_verified_wasm_hash: string | null;
       last_health_check_at: Date | null;
     }>(
-      `SELECT status, halt_reason, last_verified_wasm_hash, last_health_check_at
+      `SELECT status, halt_reason, halt_seq::text, last_verified_wasm_hash, last_health_check_at
        FROM vaults
        WHERE vault_id = $1
        FOR UPDATE`,
@@ -392,9 +393,23 @@ export async function haltVaultForKeeperSafety(
       };
     }
 
+    let hasPostHaltRecon = false;
+    if (invalidateVerification && existing.status === 'HALTED' && existing.halt_seq !== null) {
+      const postHaltReconRes = await tx.query<{ run_id: string }>(
+        `SELECT run_id
+         FROM reconciliation_runs
+         WHERE vault_id = $1 AND run_seq > $2::bigint
+         LIMIT 1`,
+        [params.vaultId, existing.halt_seq],
+      );
+      hasPostHaltRecon = postHaltReconRes.rows.length > 0;
+    }
+
     const needsInvalidation =
       invalidateVerification &&
-      (existing.last_verified_wasm_hash !== null || existing.last_health_check_at !== null);
+      (existing.last_verified_wasm_hash !== null ||
+        existing.last_health_check_at !== null ||
+        hasPostHaltRecon);
 
     if (
       existing.status === 'HALTED' &&
@@ -784,11 +799,15 @@ export async function recordControlledOperatorVaultResume(
       );
     }
 
-    // 9. Block resume if indexer streams are missing or halted
+    // 9. Block resume if indexer streams are missing, halted, or backfilling (REV-06)
     const idxSnap = await getVaultIndexerActivitySnapshot(tx, params.vaultId, null);
-    if (idxSnap.missingStreamCount > 0 || idxSnap.haltedStreams.length > 0) {
+    if (
+      idxSnap.missingStreamCount > 0 ||
+      idxSnap.haltedStreams.length > 0 ||
+      idxSnap.backfillingStreams.length > 0
+    ) {
       throw new SettlerConflictError(
-        `Cannot resume vault ${params.vaultId}: indexer streams unhealthy (missing=${idxSnap.missingStreamCount}, halted=${idxSnap.haltedStreams.length})`,
+        `Cannot resume vault ${params.vaultId}: indexer streams unhealthy (missing=${idxSnap.missingStreamCount}, halted=${idxSnap.haltedStreams.length}, backfilling=${idxSnap.backfillingStreams.length})`,
       );
     }
 

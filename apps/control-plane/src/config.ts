@@ -134,6 +134,10 @@ function isLoopbackHost(host: string): boolean {
  * Normalize an IP literal by trimming whitespace, stripping the IPv4-mapped IPv6 prefix
  * (`::ffff:127.0.0.1` -> `127.0.0.1`), and lowercasing IPv6 hex digits.
  * Returns empty string for empty input.
+ *
+ * Note (REV-05): Expanded non-canonical IPv6 literals (e.g. `2001:0db8::1`) and link-local
+ * zone identifiers (e.g. `fe80::1%eth0`) are NOT canonicalized; configure exact canonical
+ * IPv4 or RFC 5952 compressed IPv6 addresses. Non-matching peer forms fail closed to `peerIp`.
  */
 export function normalizeIpAddress(raw: string | undefined): string {
   if (!raw) return '';

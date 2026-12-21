@@ -13,6 +13,7 @@ import {
   type ClientIpTrustOptions,
   ControlPlaneRateLimiter,
   ForbiddenControlPlaneEnvError,
+  InFlightAuthLimiter,
   assertNoSigningKeysInControlPlaneEnv,
   deriveApiKeyHash,
   generateApiKey,
@@ -334,6 +335,42 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
         '10.0.0.5',
       );
     });
+
+    it('fails closed on empty trailing/intermediate X-Forwarded-For segments and short chains (Phase 4B.4 REV-05)', () => {
+      const oneHop: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 1,
+        trustedProxyIps: ['10.0.0.5'],
+      };
+      const twoHops: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 2,
+        trustedProxyIps: ['10.0.0.5'],
+      };
+
+      // Trailing empty segment: must NOT shift left onto attacker-supplied 1.2.3.4
+      assert.equal(resolveClientIp(fakeReq('10.0.0.5', '1.2.3.4,'), oneHop), '10.0.0.5');
+      assert.equal(resolveClientIp(fakeReq('10.0.0.5', '1.2.3.4,   '), oneHop), '10.0.0.5');
+
+      // Empty intermediate segment at the target hop (hops=2): must fail closed to peer IP
+      assert.equal(resolveClientIp(fakeReq('10.0.0.5', '1.2.3.4, , 10.0.0.2'), twoHops), '10.0.0.5');
+      assert.equal(resolveClientIp(fakeReq('10.0.0.5', '1.2.3.4,,10.0.0.2'), twoHops), '10.0.0.5');
+
+      // Empty intermediate segment NOT at target hop (hops=1): valid rightmost proxy-appended IP still works
+      assert.equal(
+        resolveClientIp(fakeReq('10.0.0.5', '1.2.3.4, , 203.0.113.9'), oneHop),
+        '203.0.113.9',
+      );
+
+      // Short forwarding chain (1 entry when 2 hops required): fails closed to peer IP
+      assert.equal(resolveClientIp(fakeReq('10.0.0.5', '203.0.113.9'), twoHops), '10.0.0.5');
+
+      // Valid multi-hop chain: extracts exact target hop
+      assert.equal(
+        resolveClientIp(fakeReq('10.0.0.5', '1.1.1.1, 203.0.113.9, 10.0.0.2'), twoHops),
+        '203.0.113.9',
+      );
+    });
   });
 
   describe('API key generation, HMAC hashing, constant-time verification & scopes', () => {
@@ -463,6 +500,64 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
 
       // Once window elapses, peek reports allowed without mutating
       assert.equal(limiter.peek('ip:203.0.113.1', 11_001).allowed, true);
+    });
+
+    it('never self-evicts a saturated oldest bucket when maxBuckets capacity is reached (Phase 4B.4 REV-03)', () => {
+      const limiter = new ControlPlaneRateLimiter({
+        maxRequests: 2,
+        windowMs: 60_000,
+        maxBuckets: 3,
+      });
+
+      // Saturate oldest bucket ('k-oldest') at t=1000
+      assert.equal(limiter.check('k-oldest', 1_000).allowed, true);
+      assert.equal(limiter.check('k-oldest', 1_001).allowed, true);
+      assert.equal(limiter.check('k-oldest', 1_002).allowed, false);
+
+      // Fill map to exact maxBuckets=3 with two more active buckets
+      assert.equal(limiter.check('k-2', 1_003).allowed, true);
+      assert.equal(limiter.check('k-3', 1_004).allowed, true);
+      assert.equal(limiter.bucketCount, 3);
+
+      // Retrying saturated 'k-oldest' at full capacity MUST stay rate-limited (zero self-eviction)
+      for (let i = 0; i < 5; i += 1) {
+        const res = limiter.check('k-oldest', 1_010 + i);
+        assert.equal(res.allowed, false);
+        assert.equal(res.remaining, 0);
+        assert.equal(limiter.hasBucket('k-oldest'), true);
+        assert.equal(limiter.bucketCount, 3);
+      }
+
+      // Inserting a genuinely new key ('k-4') still enforces maxBuckets memory bound
+      assert.equal(limiter.check('k-4', 1_020).allowed, true);
+      assert.equal(limiter.bucketCount, 3);
+    });
+
+    it('bounds per-IP in-flight auth concurrency and memory cleanly in InFlightAuthLimiter (Phase 4B.4 REV-02)', () => {
+      const guard = new InFlightAuthLimiter({ maxConcurrentPerIp: 2, maxTrackedIps: 2 });
+
+      assert.equal(guard.tryAcquire('203.0.113.1'), true);
+      assert.equal(guard.tryAcquire('203.0.113.1'), true);
+      assert.equal(guard.tryAcquire('203.0.113.1'), false); // 3rd concurrent rejected
+      assert.equal(guard.getInFlightCount('203.0.113.1'), 2);
+
+      // Second IP allowed up to maxTrackedIps=2
+      assert.equal(guard.tryAcquire('203.0.113.2'), true);
+      assert.equal(guard.trackedIpCount, 2);
+
+      // Third distinct IP fails closed at maxTrackedIps=2 (no unbounded growth, no eviction)
+      assert.equal(guard.tryAcquire('203.0.113.3'), false);
+      assert.equal(guard.trackedIpCount, 2);
+      assert.equal(guard.getInFlightCount('203.0.113.1'), 2);
+
+      // Releasing cleans up entries cleanly back to 0
+      guard.release('203.0.113.1');
+      assert.equal(guard.getInFlightCount('203.0.113.1'), 1);
+      guard.release('203.0.113.1');
+      assert.equal(guard.getInFlightCount('203.0.113.1'), 0);
+      assert.equal(guard.trackedIpCount, 1);
+      guard.release('203.0.113.2');
+      assert.equal(guard.trackedIpCount, 0);
     });
 
     it('rejects malformed keyset pagination cursors', () => {

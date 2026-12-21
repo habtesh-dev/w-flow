@@ -47,7 +47,12 @@ import {
   loadDefaultPinnedWasmHash,
   normalizeIpAddress,
 } from './config.js';
-import { ControlPlaneRateLimiter, type RateLimitResult } from './rate-limit.js';
+import {
+  ControlPlaneRateLimiter,
+  DEFAULT_MAX_CONCURRENT_AUTH_PER_IP,
+  InFlightAuthLimiter,
+  type RateLimitResult,
+} from './rate-limit.js';
 
 export const REQUIRED_CONTROL_PLANE_MIGRATION = '0004_control_plane_tenants.sql';
 
@@ -216,10 +221,11 @@ export function resolveClientIp(
     return peerIp;
   }
 
+  // REV-05: Preserve empty comma-separated segments rather than filtering them out;
+  // an empty slot at the target hop fails net.isIP() and falls back fail-closed to peerIp.
   const entries = combinedXff
     .split(',')
-    .map((part) => normalizeIpAddress(part))
-    .filter((part) => part.length > 0);
+    .map((part) => normalizeIpAddress(part));
 
   const targetIdx = entries.length - options.trustedProxyHops;
   if (targetIdx < 0) {
@@ -355,6 +361,10 @@ export interface ControlPlaneServerDeps {
   readonly unauthRateLimiter?: ControlPlaneRateLimiter;
   /** Dedicated shared-NAT aggregate authenticated IP ceiling limiter (isolated from apiKeyRateLimiter). */
   readonly ipRateLimiter?: ControlPlaneRateLimiter;
+  /** Bounded synchronous per-IP in-flight authentication concurrency guard (REV-02). */
+  readonly inFlightAuthLimiter?: InFlightAuthLimiter;
+  /** Optional override for max concurrent in-flight DB auth lookups per client IP (default 8). */
+  readonly maxConcurrentAuthPerIp?: number;
   readonly nowFn?: () => number;
 }
 
@@ -381,6 +391,12 @@ export function createControlPlaneServer(deps: ControlPlaneServerDeps): http.Ser
     new ControlPlaneRateLimiter({
       maxRequests: config.ipRateLimitMax,
       windowMs: config.rateLimitWindowMs,
+    });
+  // REV-02: Bounded synchronous per-IP in-flight DB auth concurrency guard.
+  const inFlightAuthLimiter =
+    deps.inFlightAuthLimiter ??
+    new InFlightAuthLimiter({
+      maxConcurrentPerIp: deps.maxConcurrentAuthPerIp ?? DEFAULT_MAX_CONCURRENT_AUTH_PER_IP,
     });
   const nowFn = deps.nowFn ?? (() => Date.now());
 
@@ -489,7 +505,21 @@ export function createControlPlaneServer(deps: ControlPlaneServerDeps): http.Ser
         }
       }
 
-      // 3. Bearer API key authentication (constant-time HMAC-SHA256)
+      // 3. Bearer API key authentication (constant-time HMAC-SHA256) with bounded synchronous
+      //    per-IP in-flight concurrency guard (REV-02) before awaiting PostgreSQL.
+      let acquiredInFlightAuth = false;
+      if (parsedBearer !== null) {
+        acquiredInFlightAuth = inFlightAuthLimiter.tryAcquire(clientIp);
+        if (!acquiredInFlightAuth) {
+          res.setHeader('retry-after', '1');
+          throw new HttpRequestError(
+            429,
+            'RATE_LIMIT_EXCEEDED',
+            'Too many concurrent authentication requests',
+          );
+        }
+      }
+
       try {
         principal = await authenticateBearerRequest(
           pool,
@@ -503,6 +533,10 @@ export function createControlPlaneServer(deps: ControlPlaneServerDeps): http.Ser
           applyRateLimitHeaders(res, failRate);
         }
         throw err;
+      } finally {
+        if (acquiredInFlightAuth) {
+          inFlightAuthLimiter.release(clientIp);
+        }
       }
 
       // 4. Isolated per-API-key rate limiting (checked BEFORE shared-NAT IP ceiling so an abusive

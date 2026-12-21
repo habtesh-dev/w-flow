@@ -85,11 +85,15 @@ export class ControlPlaneRateLimiter {
   }
 
   check(bucketKey: string, nowMs: number = Date.now()): RateLimitResult {
-    this.pruneIfNeeded(nowMs);
-
+    // REV-03: Look up existing bucket BEFORE pruning so a saturated oldest bucket
+    // is never self-evicted when the map is at maxBuckets capacity.
     const existing = this.buckets.get(bucketKey);
     let state: BucketState;
-    if (!existing || nowMs - existing.windowStartMs >= this.windowMs) {
+    if (!existing) {
+      this.pruneIfNeeded(nowMs);
+      state = { windowStartMs: nowMs, count: 0 };
+      this.buckets.set(bucketKey, state);
+    } else if (nowMs - existing.windowStartMs >= this.windowMs) {
       state = { windowStartMs: nowMs, count: 0 };
       this.buckets.set(bucketKey, state);
     } else {
@@ -133,6 +137,84 @@ export class ControlPlaneRateLimiter {
       const oldestKey = this.buckets.keys().next().value;
       if (oldestKey === undefined) break;
       this.buckets.delete(oldestKey);
+    }
+  }
+}
+
+/**
+ * Conservative default maximum simultaneous in-flight PostgreSQL authentication lookups
+ * permitted per resolved client IP before shedding excess concurrent requests with HTTP 429 (REV-02).
+ */
+export const DEFAULT_MAX_CONCURRENT_AUTH_PER_IP = 8;
+export const DEFAULT_MAX_IN_FLIGHT_AUTH_IPS = 10_000;
+
+/**
+ * Bounded synchronous per-IP in-flight authentication concurrency guard (REV-02).
+ * Prevents concurrent bursts of syntactically valid fake Bearer tokens from passing the
+ * read-only `authfail` peek simultaneously and overwhelming the PostgreSQL connection pool.
+ * Entries are removed immediately upon release; if `maxTrackedIps` is reached, new IPs fail
+ * closed (rejected) rather than growing memory unboundedly or evicting active counters.
+ */
+export class InFlightAuthLimiter {
+  private readonly maxConcurrentPerIp: number;
+  private readonly maxTrackedIps: number;
+  private readonly activeByIp = new Map<string, number>();
+
+  constructor(
+    options: {
+      readonly maxConcurrentPerIp?: number;
+      readonly maxTrackedIps?: number;
+    } = {},
+  ) {
+    const maxConcurrent = options.maxConcurrentPerIp ?? DEFAULT_MAX_CONCURRENT_AUTH_PER_IP;
+    const maxTracked = options.maxTrackedIps ?? DEFAULT_MAX_IN_FLIGHT_AUTH_IPS;
+    if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) {
+      throw new RangeError('maxConcurrentPerIp must be a positive safe integer');
+    }
+    if (!Number.isSafeInteger(maxTracked) || maxTracked < 1) {
+      throw new RangeError('maxTrackedIps must be a positive safe integer');
+    }
+    this.maxConcurrentPerIp = maxConcurrent;
+    this.maxTrackedIps = maxTracked;
+  }
+
+  get limit(): number {
+    return this.maxConcurrentPerIp;
+  }
+
+  get trackedIpCount(): number {
+    return this.activeByIp.size;
+  }
+
+  getInFlightCount(ip: string): number {
+    return this.activeByIp.get(ip) ?? 0;
+  }
+
+  tryAcquire(ip: string): boolean {
+    const current = this.activeByIp.get(ip);
+    if (current !== undefined) {
+      if (current >= this.maxConcurrentPerIp) {
+        return false;
+      }
+      this.activeByIp.set(ip, current + 1);
+      return true;
+    }
+    if (this.activeByIp.size >= this.maxTrackedIps) {
+      return false;
+    }
+    this.activeByIp.set(ip, 1);
+    return true;
+  }
+
+  release(ip: string): void {
+    const current = this.activeByIp.get(ip);
+    if (current === undefined) {
+      return;
+    }
+    if (current <= 1) {
+      this.activeByIp.delete(ip);
+    } else {
+      this.activeByIp.set(ip, current - 1);
     }
   }
 }

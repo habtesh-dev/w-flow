@@ -969,4 +969,222 @@ describe('apps/keeper PostgreSQL 16.16 integration tests (Phase 3E)', () => {
       await fx.cleanup();
     }
   });
+
+  it('Phase 4B.4 / REV-01 & REV-06: second unindexed on-chain rescue advances halt_seq & invalidates verification, and BACKFILLING streams block operator resume', async () => {
+    const fx = await createFixture();
+    try {
+      const rpcClient = new ConsensusKeeperRpcClient([fx.primaryRpc]);
+
+      // --- REV-01: Exact two-rescue sequence ---
+      // 1. Rescue #1 (5M stroops, nonce 0, ledger 1011) happens on-chain and is indexed
+      fx.primaryRpc.totalRescued = 5_000_000n;
+      fx.primaryRpc.balance = 15_000_000n;
+      fx.primaryRpc.sweepNonce = 1n;
+      fx.primaryRpc.ledger = 1011n;
+
+      const rescue1BatchId = crypto.randomUUID();
+      const rescue1SweepId = 'b1'.repeat(32);
+      await fx.pool.query(
+        `INSERT INTO chain_events (
+           event_id, vault_id, stream_kind, contract_id, event_type,
+           ledger, ledger_closed_at, tx_hash, to_address, amount_stroops,
+           sweep_id, sweep_nonce, token_contract_id, raw_payload
+         ) VALUES ('1011-0', $1, 'VAULT_CONTRACT', $2, 'wflow_rescue', 1011, now(), $3, $4, 5000000, $5, 0, $6, '{}'::jsonb)`,
+        [fx.vaultId, VAULT_C, 'a1'.repeat(32), fx.treasuryG, rescue1SweepId, SAC_C],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_batches (
+           sweep_batch_id, vault_id, sac_contract_id, destination_address,
+           expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+           state, confirmed_ledger, vault_event_id
+         ) VALUES ($1, $2, $3, $4, 0, $5, 5000000, TRUE, TRUE, 'CONFIRMED', 1011, '1011-0')`,
+        [rescue1BatchId, fx.vaultId, SAC_C, fx.treasuryG, rescue1SweepId],
+      );
+      await fx.pool.query(
+        `UPDATE indexer_checkpoints SET last_processed_ledger = 1011, last_chain_ledger = 1011 WHERE vault_id = $1`,
+        [fx.vaultId],
+      );
+
+      // 2. Keeper tick 1 halts vault on Rescue #1 and reconciles MATCH (run1)
+      const r1 = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(r1.vaultStatus, 'HALTED');
+      assert.equal(r1.haltReason, 'OUT_OF_BAND_RESCUE_RECONCILIATION_REQUIRED');
+      assert.equal(r1.reconciliationStatus, 'MATCH');
+      const run1Id = r1.tokenReconciliations[0]!.runId!;
+
+      const beforeRescue2 = await fx.pool.query<{
+        halt_seq: string;
+        last_verified_wasm_hash: string | null;
+        last_health_check_at: Date | null;
+      }>(
+        'SELECT halt_seq::text, last_verified_wasm_hash, last_health_check_at FROM vaults WHERE vault_id = $1',
+        [fx.vaultId],
+      );
+      const haltSeqAfterRescue1 = BigInt(beforeRescue2.rows[0]!.halt_seq);
+      assert.equal(beforeRescue2.rows[0]!.last_verified_wasm_hash, KEEPER_PINNED_WASM_SHA256);
+      assert.notEqual(beforeRescue2.rows[0]!.last_health_check_at, null);
+
+      const client = await fx.pool.connect();
+      try {
+        // 3. Operator clears Rescue #1 using run1 (vault remains HALTED with same halt_reason)
+        await recordAuditedRescueReconciliation(client, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue1BatchId,
+          operatorId: 'op-sec',
+          note: 'Rescue #1 verified and cleared',
+          reconciliationRunId: run1Id,
+        });
+
+        // 4. BEFORE operator resumes, Rescue #2 (3M stroops, nonce 1, ledger 1012) executes on-chain
+        //    and is NOT YET indexed into PostgreSQL!
+        fx.primaryRpc.totalRescued = 8_000_000n;
+        fx.primaryRpc.balance = 12_000_000n;
+        fx.primaryRpc.sweepNonce = 2n;
+        fx.primaryRpc.ledger = 1012n;
+
+        // 5. Keeper tick 2 detects ONCHAIN_RESCUE_EXCEEDS_DB; MUST advance halt_seq, invalidate
+        //    verification, and MUST NOT refresh health-check-only evidence in DEFERRED branch!
+        const r2 = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(r2.vaultStatus, 'HALTED');
+        assert.equal(r2.reconciliationStatus, 'DEFERRED');
+        assert.ok(r2.alerts.some((a) => a.code === 'ONCHAIN_RESCUE_EXCEEDS_DB'));
+
+        const afterRescue2 = await fx.pool.query<{
+          halt_seq: string;
+          last_verified_wasm_hash: string | null;
+          last_health_check_at: Date | null;
+          last_health_check_seq: string | null;
+        }>(
+          `SELECT halt_seq::text, last_verified_wasm_hash, last_health_check_at, last_health_check_seq::text
+           FROM vaults WHERE vault_id = $1`,
+          [fx.vaultId],
+        );
+        const haltSeqAfterRescue2 = BigInt(afterRescue2.rows[0]!.halt_seq);
+        assert.ok(
+          haltSeqAfterRescue2 > haltSeqAfterRescue1,
+          'Second unindexed rescue MUST advance halt_seq even with identical halt_reason',
+        );
+        assert.equal(afterRescue2.rows[0]!.last_verified_wasm_hash, null);
+        assert.equal(afterRescue2.rows[0]!.last_health_check_at, null);
+        assert.equal(afterRescue2.rows[0]!.last_health_check_seq, null);
+
+        // 6. Operator resume with pre-Rescue-#2 MATCH (run1) MUST be rejected fail-closed!
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'Attempting resume with stale pre-Rescue-#2 MATCH run1',
+              reconciliationRunId: run1Id,
+            }),
+          (err: unknown) =>
+            err instanceof SettlerConflictError || err instanceof InvariantViolationError,
+        );
+
+        // 7. Index Rescue #2 into PostgreSQL and advance checkpoints -> Keeper reconciles fresh MATCH (run2)
+        const rescue2BatchId = crypto.randomUUID();
+        const rescue2SweepId = 'b2'.repeat(32);
+        await fx.pool.query(
+          `INSERT INTO chain_events (
+             event_id, vault_id, stream_kind, contract_id, event_type,
+             ledger, ledger_closed_at, tx_hash, to_address, amount_stroops,
+             sweep_id, sweep_nonce, token_contract_id, raw_payload
+           ) VALUES ('1012-0', $1, 'VAULT_CONTRACT', $2, 'wflow_rescue', 1012, now(), $3, $4, 3000000, $5, 1, $6, '{}'::jsonb)`,
+          [fx.vaultId, VAULT_C, 'a2'.repeat(32), fx.treasuryG, rescue2SweepId, SAC_C],
+        );
+        await fx.pool.query(
+          `INSERT INTO sweep_batches (
+             sweep_batch_id, vault_id, sac_contract_id, destination_address,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger, vault_event_id
+           ) VALUES ($1, $2, $3, $4, 1, $5, 3000000, TRUE, TRUE, 'CONFIRMED', 1012, '1012-0')`,
+          [rescue2BatchId, fx.vaultId, SAC_C, fx.treasuryG, rescue2SweepId],
+        );
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints SET last_processed_ledger = 1012, last_chain_ledger = 1012 WHERE vault_id = $1`,
+          [fx.vaultId],
+        );
+
+        const r3 = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(r3.reconciliationStatus, 'MATCH');
+        assert.equal(r3.vaultStatus, 'HALTED');
+        const run2Id = r3.tokenReconciliations[0]!.runId!;
+        assert.notEqual(run2Id, run1Id);
+
+        // Resume MUST still reject until Rescue #2 is explicitly cleared
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'Resume before clearing Rescue #2',
+              reconciliationRunId: run2Id,
+            }),
+          SettlerConflictError,
+        );
+
+        // Clear Rescue #2 with fresh run2
+        await recordAuditedRescueReconciliation(client, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue2BatchId,
+          operatorId: 'op-sec',
+          note: 'Rescue #2 verified and cleared',
+          reconciliationRunId: run2Id,
+        });
+
+        // --- REV-06: BACKFILLING stream MUST block operator resume ---
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'BACKFILLING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'Resume while SAC_TOKEN stream is BACKFILLING',
+              reconciliationRunId: run2Id,
+            }),
+          (err: unknown) =>
+            err instanceof SettlerConflictError && /backfilling=1/.test(err.message),
+        );
+
+        // Restore stream to RUNNING -> operator resume with run2 now succeeds cleanly!
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'RUNNING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+        const resumed = await recordControlledOperatorVaultResume(client, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-sec',
+          reason: 'Rescue #2 indexed, reconciled, cleared, and all streams RUNNING',
+          reconciliationRunId: run2Id,
+        });
+        assert.equal(resumed.newStatus, 'ACTIVE');
+      } finally {
+        client.release();
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
 });

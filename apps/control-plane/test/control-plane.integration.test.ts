@@ -25,6 +25,7 @@ import {
   type ControlPlaneConfig,
   ControlPlaneRateLimiter,
   type ControlPlaneServiceHandle,
+  InFlightAuthLimiter,
   generateApiKey,
   loadDefaultPinnedWasmHash,
   startControlPlaneService,
@@ -184,6 +185,8 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
       apiKeyRateLimiter?: ControlPlaneRateLimiter;
       unauthRateLimiter?: ControlPlaneRateLimiter;
       ipRateLimiter?: ControlPlaneRateLimiter;
+      inFlightAuthLimiter?: InFlightAuthLimiter;
+      maxConcurrentAuthPerIp?: number;
     } = {},
   ) {
     const env = loadDbEnv();
@@ -237,6 +240,10 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
       ...(limiters.apiKeyRateLimiter ? { apiKeyRateLimiter: limiters.apiKeyRateLimiter } : {}),
       ...(limiters.unauthRateLimiter ? { unauthRateLimiter: limiters.unauthRateLimiter } : {}),
       ...(limiters.ipRateLimiter ? { ipRateLimiter: limiters.ipRateLimiter } : {}),
+      ...(limiters.inFlightAuthLimiter ? { inFlightAuthLimiter: limiters.inFlightAuthLimiter } : {}),
+      ...(limiters.maxConcurrentAuthPerIp !== undefined
+        ? { maxConcurrentAuthPerIp: limiters.maxConcurrentAuthPerIp }
+        : {}),
     });
 
     const cleanup = async () => {
@@ -1114,6 +1121,132 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
       assert.equal(throttled.status, 429);
     } finally {
       await fxAuthFail.cleanup();
+    }
+  });
+
+  it('REV-02: enforces bounded synchronous per-IP in-flight auth concurrency before DB calls and cleans up exception-safely', async () => {
+    const inFlightAuthLimiter = new InFlightAuthLimiter({
+      maxConcurrentPerIp: 3,
+      maxTrackedIps: 100,
+    });
+    const fx = await createServerFixture(
+      {
+        trustTlsProxy: false,
+        rateLimitMax: 100,
+        ipRateLimitMax: 500,
+        unauthRateLimitMax: 100,
+      },
+      { inFlightAuthLimiter },
+    );
+    try {
+      const tenant = await createTenant(fx.pool, { slug: 'rev02-tenant', name: 'REV02 Tenant' });
+      const validKey = generateApiKey(TEST_PEPPER);
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: tenant.tenantId,
+        keyPrefix: validKey.keyPrefix,
+        keyHash: validKey.keyHash,
+        role: 'reader',
+      });
+
+      // Intercept pool.query for api_keys lookups so we can deterministically hold 3 concurrent
+      // DB auth queries open while 7 excess concurrent fake-Bearer requests arrive and get 429.
+      const originalQuery = fx.pool.query.bind(fx.pool);
+      let inFlightDbAuth = 0;
+      let peakDbAuth = 0;
+      let totalDbAuthCalls = 0;
+      let forceDbThrow = false;
+      let releaseAuthBarrier!: () => void;
+      const authBarrier = new Promise<void>((r) => {
+        releaseAuthBarrier = r;
+      });
+      let signalThreeInDb!: () => void;
+      const threeInDb = new Promise<void>((r) => {
+        signalThreeInDb = r;
+      });
+      let gateActive = true;
+
+      (fx.pool as unknown as { query: (...args: unknown[]) => Promise<unknown> }).query = async (
+        ...args: unknown[]
+      ) => {
+        const sql = typeof args[0] === 'string' ? args[0] : '';
+        if (sql.includes('FROM api_keys')) {
+          totalDbAuthCalls += 1;
+          inFlightDbAuth += 1;
+          if (inFlightDbAuth > peakDbAuth) peakDbAuth = inFlightDbAuth;
+          try {
+            if (forceDbThrow) {
+              throw new Error('SIMULATED_AUTH_DB_FAILURE');
+            }
+            if (gateActive) {
+              if (inFlightDbAuth === 3) {
+                signalThreeInDb();
+              }
+              await authBarrier;
+            }
+            return await (originalQuery as (...a: unknown[]) => Promise<unknown>)(...args);
+          } finally {
+            inFlightDbAuth -= 1;
+          }
+        }
+        return await (originalQuery as (...a: unknown[]) => Promise<unknown>)(...args);
+      };
+
+      try {
+        // Launch 3 requests first to saturate the in-flight auth slots deterministically
+        const firstThreePromises = Array.from({ length: 3 }, (_, i) =>
+          apiFetch(fx.handle.baseUrl, '/v1/customers', {
+            apiKey: `wflow_k_deadbeef000${i}_invalidinvalidinvalidinvalidinvalid`,
+          }),
+        );
+        await threeInDb;
+        assert.equal(inFlightAuthLimiter.getInFlightCount('127.0.0.1'), 3);
+
+        // Now fire 7 more concurrent syntactically valid fake Bearer requests while the 3 DB lookups
+        // are still in flight -> ALL 7 MUST be rejected with 429 BEFORE touching PostgreSQL!
+        const excessSeven = await Promise.all(
+          Array.from({ length: 7 }, (_, i) =>
+            apiFetch(fx.handle.baseUrl, '/v1/customers', {
+              apiKey: `wflow_k_deadbeef001${i}_invalidinvalidinvalidinvalidinvalid`,
+            }),
+          ),
+        );
+        for (const res of excessSeven) {
+          assert.equal(res.status, 429);
+          assert.equal(res.headers.get('retry-after'), '1');
+        }
+        assert.equal(peakDbAuth, 3, 'DB auth queries must NEVER exceed maxConcurrentPerIp=3');
+        assert.equal(totalDbAuthCalls, 3, 'Excess 7 concurrent requests must NOT query PostgreSQL');
+
+        // Release the 3 held DB auth lookups -> all 3 return 401 and release their in-flight slots
+        gateActive = false;
+        releaseAuthBarrier();
+        const firstThree = await Promise.all(firstThreePromises);
+        for (const res of firstThree) {
+          assert.equal(res.status, 401);
+        }
+        assert.equal(inFlightAuthLimiter.trackedIpCount, 0);
+        assert.equal(inFlightAuthLimiter.getInFlightCount('127.0.0.1'), 0);
+
+        // Verify exception-safe cleanup when DB throws unexpectedly during auth (500 -> count returns to 0)
+        forceDbThrow = true;
+        const dbErrRes = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          apiKey: validKey.plaintextKey,
+        });
+        assert.equal(dbErrRes.status, 500);
+        assert.equal(inFlightAuthLimiter.trackedIpCount, 0);
+
+        // Restore normal DB -> valid authenticated request succeeds cleanly and releases slot
+        forceDbThrow = false;
+        const okRes = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          apiKey: validKey.plaintextKey,
+        });
+        assert.equal(okRes.status, 200);
+        assert.equal(inFlightAuthLimiter.trackedIpCount, 0);
+      } finally {
+        (fx.pool as unknown as { query: typeof fx.pool.query }).query = originalQuery;
+      }
+    } finally {
+      await fx.cleanup();
     }
   });
 });

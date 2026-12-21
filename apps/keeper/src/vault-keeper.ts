@@ -554,6 +554,7 @@ export async function inspectAndReconcileVault(params: {
             sweepId: unreconciledRescue.sweepId,
             nonce: unreconciledRescue.expectedNonce?.toString(10) ?? null,
           },
+          true,
         );
       }
 
@@ -604,18 +605,22 @@ export async function inspectAndReconcileVault(params: {
                 dbRescuedOut: summary.rescuedOut.toString(10),
                 ledger: chainLedger.toString(10),
               },
+              true,
             );
           }
         }
 
         if (activeTxInFlight || indexerBehindOrMissing) {
           // Avoid false-positive DRIFT_HALTED during transient indexer/tx propagation lag,
-          // while still refreshing Wasm hash + pause state health check (never auto-unhalting!).
-          await recordKeeperHealthCheckOnly(client, {
-            vaultId: freshVault.vaultId,
-            observedWasmHash,
-            pausedOnChain: vaultInfo.paused,
-          });
+          // while still refreshing Wasm hash + pause state health check ONLY when no rescue
+          // incident was detected (REV-01: never restore verification on rescueDetected).
+          if (!rescueDetected) {
+            await recordKeeperHealthCheckOnly(client, {
+              vaultId: freshVault.vaultId,
+              observedWasmHash,
+              pausedOnChain: vaultInfo.paused,
+            });
+          }
           overallReconStatus = 'DEFERRED';
           alerts.push({
             severity: 'WARN',
@@ -646,11 +651,13 @@ export async function inspectAndReconcileVault(params: {
             });
           }
         } else if (tokens.length === 0) {
-          await recordKeeperHealthCheckOnly(client, {
-            vaultId: freshVault.vaultId,
-            observedWasmHash,
-            pausedOnChain: vaultInfo.paused,
-          });
+          if (!rescueDetected) {
+            await recordKeeperHealthCheckOnly(client, {
+              vaultId: freshVault.vaultId,
+              observedWasmHash,
+              pausedOnChain: vaultInfo.paused,
+            });
+          }
           overallReconStatus = 'MATCH';
         } else {
           let worstStatus: ReconciliationStatus = 'MATCH';
