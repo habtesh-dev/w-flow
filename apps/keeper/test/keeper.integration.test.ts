@@ -44,6 +44,8 @@ const MIGRATIONS_DIR = path.resolve(__dirname, '..', '..', '..', 'db', 'migratio
 const TESTNET = Networks.TESTNET;
 const VAULT_C = parseContractId('CABMEM3PLRRPYKV2H56J7FIT5OWVHHTAABTILZRLIPEHWUISED34HS3K');
 const SAC_C = parseContractId('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC');
+const SAC_B_C = parseContractId('CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75');
+const UNCONFIGURED_SAC_C = parseContractId('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA');
 const NET_ID_HEX = parseHexSha256(crypto.createHash('sha256').update(TESTNET, 'utf8').digest('hex'));
 
 class ControllableKeeperRpcProvider implements KeeperRpcProvider {
@@ -53,9 +55,11 @@ class ControllableKeeperRpcProvider implements KeeperRpcProvider {
   paused = false;
   sweepNonce = 0n;
   balance = 20_000_000n;
+  balancesByToken = new Map<ContractId, bigint>();
   totalSwept = 0n;
   totalRescued = 0n;
   failArchival = false;
+  onBeforeProbe: (() => Promise<void>) | undefined = undefined;
   admin;
   sweeper;
   pauser;
@@ -79,6 +83,9 @@ class ControllableKeeperRpcProvider implements KeeperRpcProvider {
   }
 
   async getHealth() {
+    if (this.onBeforeProbe) {
+      await this.onBeforeProbe();
+    }
     this.checkArchival();
     return {
       providerId: this.providerId,
@@ -106,7 +113,7 @@ class ControllableKeeperRpcProvider implements KeeperRpcProvider {
         pauser: this.pauser,
         paused: this.paused,
         sweepNonce: parseU64(this.sweepNonce),
-        tokenCount: 1,
+        tokenCount: Math.max(1, this.balancesByToken.size),
         destinationCount: 1,
         maxAllowedTokens: 16,
         maxAllowedDestinations: 16,
@@ -117,9 +124,10 @@ class ControllableKeeperRpcProvider implements KeeperRpcProvider {
 
   async readVaultTokenState(params: { sacContractId: ContractId }) {
     this.checkArchival();
+    const bal = this.balancesByToken.get(params.sacContractId) ?? this.balance;
     return {
       sacContractId: params.sacContractId,
-      balanceStroops: parseI128(this.balance),
+      balanceStroops: parseI128(bal),
       totalSweptStroops: parseNonNegativeI128(this.totalSwept),
       totalRescuedStroops: parseNonNegativeI128(this.totalRescued),
       minObservedLedger: parseLedgerSeq(this.ledger),
@@ -472,19 +480,35 @@ describe('apps/keeper PostgreSQL 16.16 integration tests (Phase 3E)', () => {
           SettlerConflictError,
         );
 
-        // Unpause on-chain -> Keeper syncs paused_on_chain=false -> controlled resume now succeeds!
+        // Unpause on-chain -> Keeper syncs paused_on_chain=false and records a fresh latest MATCH run!
         fx.primaryRpc.paused = false;
-        await inspectAndReconcileVault({
+        const rUnpaused = await inspectAndReconcileVault({
           pool: fx.pool,
           rpcClient,
           vault: await fx.loadVault(),
           config: fx.config,
         });
+        const latestMatchRunId = rUnpaused.tokenReconciliations[0]!.runId!;
+        assert.notEqual(latestMatchRunId, reconRunId);
+
+        // Superseded older reconRunId MUST now be rejected (A-01)
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-lead',
+              reason: 'Attempting resume with superseded MATCH run',
+              reconciliationRunId: reconRunId,
+            }),
+          InvariantViolationError,
+        );
+
+        // Fresh latest MATCH run succeeds cleanly!
         const resumed = await recordControlledOperatorVaultResume(client, {
           vaultId: fx.vaultId,
           operatorId: 'op-lead',
           reason: 'Rescue cleared and contract unpaused on-chain',
-          reconciliationRunId: reconRunId,
+          reconciliationRunId: latestMatchRunId,
         });
         assert.equal(resumed.newStatus, 'ACTIVE');
       } finally {
@@ -594,6 +618,352 @@ describe('apps/keeper PostgreSQL 16.16 integration tests (Phase 3E)', () => {
         assert.equal(shut.exitCode, 0);
         assert.equal(shut.drain.drainedCleanly, true);
         assert.equal(shut.poolClosed, true);
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('Phase 4B.1 / A-01: enforces post-halt, latest-run, multi-token, Wasm/role invalidation, health freshness, wrong-token, active-batch, and concurrency invariants on controlled operator vault resume', async () => {
+    const fx = await createFixture();
+    try {
+      const rpcClient = new ConsensusKeeperRpcClient([fx.primaryRpc]);
+
+      // Configure a second token (SAC_B_C) on the same vault to test multi-token invariants
+      await fx.pool.query(
+        `INSERT INTO vault_tokens (
+           id, vault_id, sac_contract_id, asset_descriptor, onboarding_ledger,
+           opening_balance_stroops, max_single_sweep, window_ledgers, window_limit,
+           min_sweep_threshold, sweep_enabled, index_enabled
+         ) VALUES ($1, $2, $3, 'USDC:GA5Z...', 1000, 10000000, 50000000, 17280, 100000000, 1000000, TRUE, TRUE)`,
+        [crypto.randomUUID(), fx.vaultId, SAC_B_C],
+      );
+      await fx.pool.query(
+        `INSERT INTO indexer_checkpoints (
+           vault_id, stream_kind, target_contract_id, filter_fingerprint,
+           rpc_provider_id, last_processed_ledger, last_chain_ledger, status
+         ) VALUES ($1, 'SAC_TOKEN', $2, $3, 'primary', 1010, 1010, 'RUNNING')`,
+        [fx.vaultId, SAC_B_C, '33'.repeat(32)],
+      );
+      fx.primaryRpc.balancesByToken.set(SAC_C, 20_000_000n);
+      fx.primaryRpc.balancesByToken.set(SAC_B_C, 10_000_000n);
+
+      // 0. Baseline healthy multi-token inspection -> produces pre-halt MATCH runs for both tokens
+      const rBaseline = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(rBaseline.overallHealth, 'HEALTHY');
+      const preHaltTokenAMatchId = rBaseline.tokenReconciliations.find(
+        (t) => t.sacContractId === SAC_C,
+      )!.runId!;
+
+      const client = await fx.pool.connect();
+      try {
+        // A-01 Test #1 & #2: Old MATCH followed by newer DRIFT_HALTED on Token B (while Token A stays MATCH)
+        fx.primaryRpc.balancesByToken.set(SAC_B_C, 9_999_999n); // 1-stroop drift on Token B
+        const rTokenBDrift = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(rTokenBDrift.vaultStatus, 'HALTED');
+        const tokenAMatchDuringBDrift = rTokenBDrift.tokenReconciliations.find(
+          (t) => t.sacContractId === SAC_C,
+        )!.runId!;
+
+        // Reject pre-halt MATCH
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'old pre-halt MATCH',
+              reconciliationRunId: preHaltTokenAMatchId,
+            }),
+          (err: unknown) => err instanceof SettlerConflictError || err instanceof InvariantViolationError,
+        );
+
+        // Reject Token A's fresh POST-HALT MATCH while Token B remains DRIFT_HALTED!
+        const postHaltTokenAOnlyMatchId = crypto.randomUUID();
+        await fx.pool.query(
+          `INSERT INTO reconciliation_runs (
+             run_id, vault_id, sac_contract_id, ledger, wasm_hash_observed, wasm_hash_match,
+             opening_balance, attributed_in, unattributed_in, other_in,
+             swept_out, rescued_out, clawback_out, expected_balance, on_chain_balance,
+             delta_stroops, status
+           ) VALUES ($1, $2, $3, 1010, $4, TRUE, 0, 20000000, 0, 0, 0, 0, 0, 20000000, 20000000, 0, 'MATCH')`,
+          [postHaltTokenAOnlyMatchId, fx.vaultId, SAC_C, KEEPER_PINNED_WASM_SHA256],
+        );
+        await fx.pool.query(
+          `UPDATE vaults SET last_health_check_at = now(), last_health_check_seq = nextval('wflow_security_event_seq') WHERE vault_id = $1`,
+          [fx.vaultId],
+        );
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'Token A post-halt MATCH while Token B still DRIFT_HALTED',
+              reconciliationRunId: postHaltTokenAOnlyMatchId,
+            }),
+          /latest reconciliation is DRIFT_HALTED/,
+        );
+        // Also reject Token A's pre-halt-boundary run from before Token B drifted
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'Token A pre-Token-B-drift MATCH',
+              reconciliationRunId: tokenAMatchDuringBDrift,
+            }),
+          InvariantViolationError,
+        );
+
+        // Fix Token B -> Keeper runs fresh post-halt MATCH on BOTH tokens
+        fx.primaryRpc.balancesByToken.set(SAC_B_C, 10_000_000n);
+        const rBothFixed = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(rBothFixed.reconciliationStatus, 'MATCH');
+        const postHaltTokenAMatchId = rBothFixed.tokenReconciliations.find(
+          (t) => t.sacContractId === SAC_C,
+        )!.runId!;
+
+        // A-01 Test #7 (Wrong/unconfigured token run): insert a post-halt MATCH run for UNCONFIGURED_SAC_C -> reject!
+        const wrongTokenRunId = crypto.randomUUID();
+        await fx.pool.query(
+          `INSERT INTO reconciliation_runs (
+             run_id, vault_id, sac_contract_id, ledger, wasm_hash_observed, wasm_hash_match,
+             opening_balance, attributed_in, unattributed_in, other_in,
+             swept_out, rescued_out, clawback_out, expected_balance, on_chain_balance,
+             delta_stroops, status
+           ) VALUES ($1, $2, $3, 1010, $4, TRUE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'MATCH')`,
+          [wrongTokenRunId, fx.vaultId, UNCONFIGURED_SAC_C, KEEPER_PINNED_WASM_SHA256],
+        );
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'wrong unconfigured token',
+              reconciliationRunId: wrongTokenRunId,
+            }),
+          InvariantViolationError,
+        );
+
+        // A-01 Test #6 (Stale health check via nowMs > maxHealthAgeSeconds): reject!
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'stale health check',
+              reconciliationRunId: postHaltTokenAMatchId,
+              maxHealthAgeSeconds: 30,
+              nowMs: Date.now() + 60_000,
+            }),
+          SettlerConflictError,
+        );
+
+        // A-01 Test #5 (Missing post-halt health check): clear last_health_check_at -> reject!
+        await fx.pool.query(
+          `UPDATE vaults SET last_health_check_at = NULL, last_health_check_seq = NULL WHERE vault_id = $1`,
+          [fx.vaultId],
+        );
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'missing health check',
+              reconciliationRunId: postHaltTokenAMatchId,
+            }),
+          SettlerConflictError,
+        );
+
+        // Refresh health check, then test A-01 Test #9 (Active sweep batch blocks resume)
+        const rBeforeBatch = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        const freshMatchBeforeBatch = rBeforeBatch.tokenReconciliations[0]!.runId!;
+        const activeBatchId = crypto.randomUUID();
+        await fx.pool.query(
+          `INSERT INTO sweep_batches (
+             sweep_batch_id, vault_id, sac_contract_id, destination_address,
+             expected_nonce, sweep_id, amount_stroops, state
+           ) VALUES ($1, $2, $3, $4, 0, $5, 5000000, 'SUBMITTED')`,
+          [activeBatchId, fx.vaultId, SAC_C, fx.treasuryG, '99'.repeat(32)],
+        );
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'active sweep batch still in flight',
+              reconciliationRunId: freshMatchBeforeBatch,
+            }),
+          SettlerConflictError,
+        );
+        await fx.pool.query(`UPDATE sweep_batches SET state = 'FAILED_TERMINAL' WHERE sweep_batch_id = $1`, [
+          activeBatchId,
+        ]);
+
+        // A-01 Test #3 (Pre-halt MATCH after Wasm mismatch):
+        //   Keeper MUST clear last_verified_wasm_hash & last_health_check_at and advance halt_seq!
+        fx.primaryRpc.wasmHash = parseHexSha256('aa'.repeat(32));
+        const rWasmBad = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(rWasmBad.haltReason, 'WASM_MISMATCH_HALTED');
+        const vAfterWasm = await fx.pool.query<{
+          last_verified_wasm_hash: string | null;
+          last_health_check_at: Date | null;
+        }>('SELECT last_verified_wasm_hash, last_health_check_at FROM vaults WHERE vault_id = $1', [
+          fx.vaultId,
+        ]);
+        assert.equal(vAfterWasm.rows[0]?.last_verified_wasm_hash, null);
+        assert.equal(vAfterWasm.rows[0]?.last_health_check_at, null);
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'pre-halt MATCH after Wasm mismatch',
+              reconciliationRunId: freshMatchBeforeBatch,
+            }),
+          SettlerConflictError,
+        );
+
+        // Restore Wasm, then trigger A-01 Test #4 (Pre-halt MATCH after role mismatch):
+        fx.primaryRpc.wasmHash = KEEPER_PINNED_WASM_SHA256;
+        const rAfterWasmFixed = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        const matchBeforeRoleMismatch = rAfterWasmFixed.tokenReconciliations[0]!.runId!;
+
+        const rogueSweeper = parseAccountAddress(Keypair.random().publicKey());
+        fx.primaryRpc.sweeper = rogueSweeper;
+        const rRoleBad = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(rRoleBad.haltReason, 'ROLE_MISMATCH_HALTED');
+        const vAfterRole = await fx.pool.query<{
+          last_verified_wasm_hash: string | null;
+          last_health_check_at: Date | null;
+        }>('SELECT last_verified_wasm_hash, last_health_check_at FROM vaults WHERE vault_id = $1', [
+          fx.vaultId,
+        ]);
+        assert.equal(vAfterRole.rows[0]?.last_verified_wasm_hash, null);
+        assert.equal(vAfterRole.rows[0]?.last_health_check_at, null);
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'pre-halt MATCH after role mismatch',
+              reconciliationRunId: matchBeforeRoleMismatch,
+            }),
+          SettlerConflictError,
+        );
+
+        // Restore valid sweeper -> run fresh complete Keeper inspection across BOTH tokens
+        fx.primaryRpc.sweeper = fx.sweeperG;
+        const rComplete = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(rComplete.reconciliationStatus, 'MATCH');
+        const finalTokenBRunId = rComplete.tokenReconciliations.find(
+          (t) => t.sacContractId === SAC_B_C,
+        )!.runId!;
+
+        // A-01 Test #11 (Concurrent Keeper inspection and operator resume serialization):
+        //   Hold Keeper inside RPC probe while holding deriveVaultKeeperLockKey(vaultId),
+        //   attempt operator resume concurrently -> MUST reject with SettlerConflictError!
+        let signalInProbe!: () => void;
+        let releaseProbe!: () => void;
+        const inProbe = new Promise<void>((r) => {
+          signalInProbe = r;
+        });
+        const probeGate = new Promise<void>((r) => {
+          releaseProbe = r;
+        });
+        fx.primaryRpc.onBeforeProbe = async () => {
+          signalInProbe();
+          await probeGate;
+        };
+
+        const keeperPromise = inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        await inProbe;
+
+        // While Keeper holds the advisory lock, operator resume MUST fail closed with lock contention
+        await assert.rejects(
+          () =>
+            recordControlledOperatorVaultResume(client, {
+              vaultId: fx.vaultId,
+              operatorId: 'op-sec',
+              reason: 'concurrent resume during active Keeper inspection',
+              reconciliationRunId: finalTokenBRunId,
+            }),
+          SettlerConflictError,
+        );
+
+        // Release Keeper -> Keeper completes cleanly, creating latest MATCH runs
+        fx.primaryRpc.onBeforeProbe = undefined;
+        releaseProbe();
+        const rAfterConcurrentKeeper = await keeperPromise;
+        assert.equal(rAfterConcurrentKeeper.outcome, 'INSPECTED');
+        const postConcurrentLatestRunId = rAfterConcurrentKeeper.tokenReconciliations.find(
+          (t) => t.sacContractId === SAC_B_C,
+        )!.runId!;
+
+        // A-01 Test #10 (Successful recovery with fresh complete multi-token evidence): ALLOW!
+        const resumed = await recordControlledOperatorVaultResume(client, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-sec-lead',
+          reason: 'All tokens reconciled post-halt with fresh Keeper verification',
+          reconciliationRunId: postConcurrentLatestRunId,
+          evidence: { incident: 'INC-4B1-OK' },
+        });
+        assert.equal(resumed.newStatus, 'ACTIVE');
+
+        const finalVault = await fx.pool.query<{
+          status: string;
+          halted_at: Date | null;
+          halt_seq: string | null;
+        }>('SELECT status, halted_at, halt_seq::text FROM vaults WHERE vault_id = $1', [fx.vaultId]);
+        assert.equal(finalVault.rows[0]?.status, 'ACTIVE');
+        assert.equal(finalVault.rows[0]?.halted_at, null);
+        assert.equal(finalVault.rows[0]?.halt_seq, null);
+      } finally {
+        client.release();
       }
     } finally {
       await fx.cleanup();

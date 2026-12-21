@@ -568,8 +568,9 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
         await fx.pool.query(
           `INSERT INTO sweep_batches (
              sweep_batch_id, vault_id, sac_contract_id, destination_address,
-             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain, state
-           ) VALUES ($1, $2, $3, $4, 0, $5, 1000000, TRUE, TRUE, 'CONFIRMED')`,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger
+           ) VALUES ($1, $2, $3, $4, 0, $5, 1000000, TRUE, TRUE, 'CONFIRMED', 1008)`,
           [rescueBatchId, fx.vaultId, SAC_C, TREASURY1_G, rescueSweepId],
         );
 
@@ -691,8 +692,23 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
           InvariantViolationError,
         );
 
-        // Ordinary pre-flight MATCH recon MUST NOT unhalt a HALTED vault or clear the rescue batch!
-        await recordPreflightHealthAndReconciliation(client, {
+        // Ordinary pre-flight MATCH recon accounting for the rescue MUST NOT unhalt a HALTED vault or clear the rescue batch!
+        const evalPostRescueOk = evaluateReconciliation({
+          expectedWasmHash: WASM_HASH,
+          observedWasmHash: WASM_HASH,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('12000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('1000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          onChainBalance: parseI128('11000000'),
+          onChainTotalSwept: parseNonNegativeI128('0'),
+          onChainTotalRescued: parseNonNegativeI128('1000000'),
+        });
+        assert.equal(evalPostRescueOk.status, 'MATCH');
+        const recPostRescueOk = await recordPreflightHealthAndReconciliation(client, {
           vaultId: fx.vaultId,
           sacContractId: SAC_C,
           ledger: parseLedgerSeq('1008'),
@@ -703,9 +719,9 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
           unattributedIn: parseNonNegativeI128('0'),
           otherIn: parseNonNegativeI128('0'),
           sweptOut: parseNonNegativeI128('0'),
-          rescuedOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('1000000'),
           clawbackOut: parseNonNegativeI128('0'),
-          evaluation: evalOk,
+          evaluation: evalPostRescueOk,
         });
         const stillHalted = await fx.pool.query<{ status: string }>(
           'SELECT status FROM vaults WHERE vault_id = $1',
@@ -714,19 +730,32 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
         assert.equal(stillHalted.rows[0]?.status, 'HALTED');
         assert.notEqual(await findUnreconciledRescueForVault(fx.pool, fx.vaultId), null);
 
-        // Audited clearance with verified MATCH reconciliationRunId + operatorId + reason + evidence succeeds!
+        // Pre-rescue recOk MUST be rejected (A-02)
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescueBatchId,
+              operatorId: 'op-habtamu',
+              note: 'attempting pre-rescue MATCH run',
+              reconciliationRunId: recOk.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // Audited clearance with verified post-rescue MATCH reconciliationRunId + operatorId + reason + evidence succeeds!
         const cleared = await recordAuditedRescueReconciliation(client, {
           vaultId: fx.vaultId,
           sweepBatchId: rescueBatchId,
           operatorId: 'op-habtamu',
           note: 'Verified quarantined-only rescue against on-chain balance',
-          reconciliationRunId: recOk.runId,
+          reconciliationRunId: recPostRescueOk.runId,
           evidence: { ticketId: 'OPS-304', verifiedOnChainTx: 'ee'.repeat(32) },
         });
         assert.ok(cleared.lastReconciledAt !== null);
         assert.equal(cleared.rescueReconciledBy, 'op-habtamu');
         assert.equal(cleared.rescueReconciliationNote, 'Verified quarantined-only rescue against on-chain balance');
-        assert.equal(cleared.rescueReconciliationRunId, recOk.runId);
+        assert.equal(cleared.rescueReconciliationRunId, recPostRescueOk.runId);
         assert.equal(await findUnreconciledRescueForVault(fx.pool, fx.vaultId), null);
 
         const rescueAudit = await fx.pool.query<{ details: Record<string, unknown> }>(
@@ -735,7 +764,7 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
         );
         assert.equal(rescueAudit.rows.length, 1);
         assert.equal(rescueAudit.rows[0]?.details['operatorId'], 'op-habtamu');
-        assert.equal(rescueAudit.rows[0]?.details['reconciliationRunId'], recOk.runId);
+        assert.equal(rescueAudit.rows[0]?.details['reconciliationRunId'], recPostRescueOk.runId);
         assert.ok(typeof rescueAudit.rows[0]?.details['reconciledAt'] === 'string');
 
         // Manually resume vault for next assertion (ordinary settler never auto-unhalts)
@@ -1053,8 +1082,8 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
         );
         assert.equal(vHealth.rows[0]?.last_health_check_at, null);
 
-        // Commit valid recon for later rescue test
-        const recOk = await recordPreflightHealthAndReconciliation(client, {
+        // Commit valid pre-flight recon to verify clean DB commit after rollback
+        await recordPreflightHealthAndReconciliation(client, {
           vaultId: fx.vaultId,
           sacContractId: SAC_C,
           ledger: parseLedgerSeq('1005'),
@@ -1267,10 +1296,38 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
         await fx.pool.query(
           `INSERT INTO sweep_batches (
              sweep_batch_id, vault_id, sac_contract_id, destination_address,
-             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain, state
-           ) VALUES ($1, $2, $3, $4, 5, $5, 1000000, TRUE, TRUE, 'CONFIRMED')`,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger
+           ) VALUES ($1, $2, $3, $4, 5, $5, 1000000, TRUE, TRUE, 'CONFIRMED', 1020)`,
           [rescueId, fx.vaultId, SAC_C, TREASURY1_G, 'dd'.repeat(32)],
         );
+        const evalPostRescueRollback = evaluateReconciliation({
+          expectedWasmHash: WASM_HASH,
+          observedWasmHash: WASM_HASH,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('5000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('1000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          onChainBalance: parseI128('4000000'),
+        });
+        const recPostRescueRollback = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1021'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('5000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('1000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: evalPostRescueRollback,
+        });
         const auditsBefore = await countTable('audit_logs');
         await assert.rejects(
           () =>
@@ -1279,7 +1336,7 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
               sweepBatchId: rescueId,
               operatorId: 'op-1',
               note: 'rollback test',
-              reconciliationRunId: recOk.runId,
+              reconciliationRunId: recPostRescueRollback.runId,
               beforeCommitHook: async () => {
                 throw new Error('CRASH_RESCUE_CLEAR');
               },
@@ -1301,13 +1358,14 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
     try {
       const client = await fx.pool.connect();
       try {
-        // Seed an unreconciled on-chain rescue batch on Vault 1 (SAC_C)
+        // Seed an unreconciled on-chain rescue batch on Vault 1 (SAC_C) at confirmed_ledger = 1012
         const rescueId = crypto.randomUUID();
         await fx.pool.query(
           `INSERT INTO sweep_batches (
              sweep_batch_id, vault_id, sac_contract_id, destination_address,
-             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain, state
-           ) VALUES ($1, $2, $3, $4, 7, $5, 2000000, TRUE, TRUE, 'CONFIRMED')`,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger
+           ) VALUES ($1, $2, $3, $4, 7, $5, 2000000, TRUE, TRUE, 'CONFIRMED', 1012)`,
           [rescueId, fx.vaultId, SAC_C, TREASURY1_G, 'e1'.repeat(32)],
         );
 
@@ -1740,6 +1798,461 @@ describe('packages/db settler-repo PostgreSQL 16.16 integration tests (Sub-Miles
             }),
           SettlerConflictError,
         );
+      } finally {
+        client.release();
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('Phase 4B.1 / A-02: enforces pre-rescue ledger, timestamp, cumulative rescued_out, non-superseded, non-reusable, immutability, NULL confirmed_ledger, and concurrency checks at both PostgreSQL and TS boundaries', async () => {
+    const fx = await createFixture();
+    try {
+      const client = await fx.pool.connect();
+      try {
+        const makeMatchEval = (rescued: bigint) =>
+          evaluateReconciliation({
+            expectedWasmHash: WASM_HASH,
+            observedWasmHash: WASM_HASH,
+            openingBalance: parseI128('0'),
+            attributedIn: parseNonNegativeI128('20000000'),
+            unattributedIn: parseNonNegativeI128('0'),
+            otherIn: parseNonNegativeI128('0'),
+            sweptOut: parseNonNegativeI128('0'),
+            rescuedOut: parseNonNegativeI128(rescued.toString(10)),
+            clawbackOut: parseNonNegativeI128('0'),
+            onChainBalance: parseI128((20_000_000n - rescued).toString(10)),
+          });
+
+        // 0. Pre-rescue MATCH run (recorded BEFORE rescue1 is created, with higher ledger 2000 and rescued_out 5M)
+        //    Tests Test #2: older timestamp / causal sequence (run_seq < created_seq)
+        const preRescueMatchRun = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('2000'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('5000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(5_000_000n),
+        });
+
+        // Seed Rescue #1: nonce=1, confirmed_ledger=1050, amount=5,000,000
+        const rescue1Id = crypto.randomUUID();
+        await fx.pool.query(
+          `INSERT INTO sweep_batches (
+             sweep_batch_id, vault_id, sac_contract_id, destination_address,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger
+           ) VALUES ($1, $2, $3, $4, 1, $5, 5000000, TRUE, TRUE, 'CONFIRMED', 1050)`,
+          [rescue1Id, fx.vaultId, SAC_C, TREASURY1_G, 'a1'.repeat(32)],
+        );
+
+        // Seed Rescue with NULL confirmed_ledger -> MUST fail closed at both SQL and TS layers!
+        const nullLedgerRescueId = crypto.randomUUID();
+        await fx.pool.query(
+          `INSERT INTO sweep_batches (
+             sweep_batch_id, vault_id, sac_contract_id, destination_address,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger
+           ) VALUES ($1, $2, $3, $4, 0, $5, 1000000, TRUE, TRUE, 'CONFIRMED', NULL)`,
+          [nullLedgerRescueId, fx.vaultId, SAC_C, TREASURY1_G, 'a0'.repeat(32)],
+        );
+
+        // Helper for direct SQL rescue clearance attempt
+        const directSqlClear = (batchId: string, runId: string, note = 'direct-sql') =>
+          fx.pool.query(
+            `UPDATE sweep_batches
+             SET last_reconciled_at = now(),
+                 rescue_reconciled_by = 'op-direct-sql',
+                 rescue_reconciliation_note = $3,
+                 rescue_reconciliation_run_id = $2
+             WHERE sweep_batch_id = $1`,
+            [batchId, runId, note],
+          );
+
+        // A-02 Test #2 (Pre-rescue timestamp / causal sequence): BOTH direct SQL (23514) and TS MUST reject
+        await assert.rejects(
+          () => directSqlClear(rescue1Id, preRescueMatchRun.runId, 'pre-rescue timestamp'),
+          (err: unknown) => (err as { code?: string })?.code === '23514',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue1Id,
+              operatorId: 'op-sec',
+              note: 'pre-rescue timestamp',
+              reconciliationRunId: preRescueMatchRun.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // A-02 Test #1 (Lower ledger < confirmed_ledger 1050, even though created AFTER rescue1): BOTH MUST reject
+        const lowerLedgerRun = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1049'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('6000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(6_000_000n),
+        });
+        await assert.rejects(
+          () => directSqlClear(rescue1Id, lowerLedgerRun.runId, 'lower ledger'),
+          (err: unknown) => (err as { code?: string })?.code === '23514',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue1Id,
+              operatorId: 'op-sec',
+              note: 'lower ledger',
+              reconciliationRunId: lowerLedgerRun.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // Fail-closed NULL confirmed_ledger check (even with fresh post-creation MATCH run!)
+        await assert.rejects(
+          () => directSqlClear(nullLedgerRescueId, lowerLedgerRun.runId, 'null confirmed_ledger'),
+          (err: unknown) => (err as { code?: string })?.code === '23514',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: nullLedgerRescueId,
+              operatorId: 'op-sec',
+              note: 'null confirmed_ledger',
+              reconciliationRunId: lowerLedgerRun.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // Remove the synthetic NULL-ledger rescue before cumulative accounting assertions on real rescues
+        await fx.pool.query('DELETE FROM sweep_batches WHERE sweep_batch_id = $1', [nullLedgerRescueId]);
+
+        // A-02 Test #3 (Insufficient rescued_out: 4,999,999 < 5,000,000): BOTH MUST reject
+        const insufficientRescuedRun = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1055'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('4999999'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(4_999_999n),
+        });
+        await assert.rejects(
+          () => directSqlClear(rescue1Id, insufficientRescuedRun.runId, 'insufficient rescued_out'),
+          (err: unknown) => (err as { code?: string })?.code === '23514',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue1Id,
+              operatorId: 'op-sec',
+              note: 'insufficient rescued_out',
+              reconciliationRunId: insufficientRescuedRun.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // Valid post-rescue MATCH run for Rescue #1 (ledger 1060, rescued_out 5,000,000)
+        const postRescue1MatchA = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1060'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('5000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(5_000_000n),
+        });
+
+        // A-02 Test #4 (Newer DRIFT_HALTED invalidating earlier post-rescue MATCH): BOTH MUST reject
+        const driftAfterMatchEval = evaluateReconciliation({
+          expectedWasmHash: WASM_HASH,
+          observedWasmHash: WASM_HASH,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('5000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          onChainBalance: parseI128('14999999'),
+        });
+        await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1061'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('5000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: driftAfterMatchEval,
+        });
+        await assert.rejects(
+          () => directSqlClear(rescue1Id, postRescue1MatchA.runId, 'invalidated by newer drift'),
+          (err: unknown) => (err as { code?: string })?.code === '23514',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue1Id,
+              operatorId: 'op-sec',
+              note: 'invalidated by newer drift',
+              reconciliationRunId: postRescue1MatchA.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // Fresh MATCH after drift resolves -> A-02 Test #10 & #11 (valid clearance + concurrent race!)
+        const postRescue1MatchB = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1062'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('5000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(5_000_000n),
+        });
+
+        // A-02 Test #11 (Concurrent reconciliation attempts on Rescue #1 -> exactly ONE succeeds, zero duplicate audit rows!)
+        const cA = await fx.pool.connect();
+        const cB = await fx.pool.connect();
+        try {
+          const [resA, resB] = await Promise.allSettled([
+            recordAuditedRescueReconciliation(cA, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue1Id,
+              operatorId: 'op-concurrent-a',
+              note: 'Concurrent clearance A',
+              reconciliationRunId: postRescue1MatchB.runId,
+            }),
+            recordAuditedRescueReconciliation(cB, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue1Id,
+              operatorId: 'op-concurrent-b',
+              note: 'Concurrent clearance B',
+              reconciliationRunId: postRescue1MatchB.runId,
+            }),
+          ]);
+          const fulfilled = [resA, resB].filter((r) => r.status === 'fulfilled');
+          const rejected = [resA, resB].filter((r) => r.status === 'rejected');
+          assert.equal(fulfilled.length, 1, 'Exactly one concurrent rescue clearance must succeed');
+          assert.equal(rejected.length, 1, 'Second concurrent rescue clearance must fail closed');
+          assert.ok((rejected[0] as PromiseRejectedResult).reason instanceof SettlerConflictError);
+        } finally {
+          cA.release();
+          cB.release();
+        }
+        const clearedAudits = await fx.pool.query<{ c: string }>(
+          `SELECT COUNT(*)::text AS c FROM audit_logs WHERE action = 'OPERATOR_RESCUE_RECONCILIATION_CLEARED' AND resource_id = $1`,
+          [rescue1Id],
+        );
+        assert.equal(clearedAudits.rows[0]?.c, '1');
+
+        // A-02 Test #8 & #9 (Overwrite already-cleared rescue evidence via Direct SQL & TS repo): BOTH MUST reject!
+        const postRescue1MatchC = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1063'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('5000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(5_000_000n),
+        });
+        await assert.rejects(
+          () => directSqlClear(rescue1Id, postRescue1MatchC.runId, 'silent overwrite attempt'),
+          (err: unknown) => (err as { code?: string })?.code === '23001',
+        );
+        await assert.rejects(
+          () =>
+            fx.pool.query(
+              `UPDATE sweep_batches
+               SET last_reconciled_at = NULL, rescue_reconciled_by = NULL,
+                   rescue_reconciliation_note = NULL, rescue_reconciliation_run_id = NULL
+               WHERE sweep_batch_id = $1`,
+              [rescue1Id],
+            ),
+          (err: unknown) => (err as { code?: string })?.code === '23001',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue1Id,
+              operatorId: 'op-overwrite',
+              note: 'TS overwrite attempt',
+              reconciliationRunId: postRescue1MatchC.runId,
+            }),
+          SettlerConflictError,
+        );
+
+        // Seed Rescue #2: nonce=2, confirmed_ledger=1070, amount=2,000,000 (cumulative rescued now 7,000,000!)
+        const rescue2Id = crypto.randomUUID();
+        await fx.pool.query(
+          `INSERT INTO sweep_batches (
+             sweep_batch_id, vault_id, sac_contract_id, destination_address,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger
+           ) VALUES ($1, $2, $3, $4, 2, $5, 2000000, TRUE, TRUE, 'CONFIRMED', 1070)`,
+          [rescue2Id, fx.vaultId, SAC_C, TREASURY1_G, 'a2'.repeat(32)],
+        );
+
+        // A-02 Test #3b (Cumulative accounting trap: rescued_out=5,000,000 >= rescue2.amount 2,000,000,
+        //   yet < required cumulative 7,000,000!) -> BOTH direct SQL & TS MUST reject!
+        const nonCumulativeRun = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1075'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('5000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(5_000_000n),
+        });
+        await assert.rejects(
+          () => directSqlClear(rescue2Id, nonCumulativeRun.runId, 'cumulative mismatch'),
+          (err: unknown) => (err as { code?: string })?.code === '23514',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue2Id,
+              operatorId: 'op-sec',
+              note: 'cumulative mismatch',
+              reconciliationRunId: nonCumulativeRun.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // A-02 Test #7 (Attempt to reuse one reconciliation run for multiple distinct rescue events):
+        //   Seed Rescue #3 (nonce=3, ledger=1070, amount=1,000,000) and a fresh MATCH run accounting for 8,000,000.
+        //   Clear Rescue #2 with that run, then attempt to reuse the SAME runId for Rescue #3 -> MUST reject!
+        const rescue3Id = crypto.randomUUID();
+        await fx.pool.query(
+          `INSERT INTO sweep_batches (
+             sweep_batch_id, vault_id, sac_contract_id, destination_address,
+             expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+             state, confirmed_ledger
+           ) VALUES ($1, $2, $3, $4, 3, $5, 1000000, TRUE, TRUE, 'CONFIRMED', 1070)`,
+          [rescue3Id, fx.vaultId, SAC_C, TREASURY1_G, 'a3'.repeat(32)],
+        );
+        const postRescue2And3Run = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1080'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('8000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(8_000_000n),
+        });
+        await recordAuditedRescueReconciliation(client, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue2Id,
+          operatorId: 'op-sec',
+          note: 'Clear rescue #2 with unique run',
+          reconciliationRunId: postRescue2And3Run.runId,
+        });
+        // Reuse of postRescue2And3Run.runId for Rescue #3 MUST be rejected by BOTH direct SQL (23505) and TS!
+        await assert.rejects(
+          () => directSqlClear(rescue3Id, postRescue2And3Run.runId, 'reuse attempt SQL'),
+          (err: unknown) => (err as { code?: string })?.code === '23505',
+        );
+        await assert.rejects(
+          () =>
+            recordAuditedRescueReconciliation(client, {
+              vaultId: fx.vaultId,
+              sweepBatchId: rescue3Id,
+              operatorId: 'op-sec',
+              note: 'reuse attempt TS',
+              reconciliationRunId: postRescue2And3Run.runId,
+            }),
+          InvariantViolationError,
+        );
+
+        // Fresh dedicated run for Rescue #3 succeeds cleanly
+        const postRescue3DedicatedRun = await recordPreflightHealthAndReconciliation(client, {
+          vaultId: fx.vaultId,
+          sacContractId: SAC_C,
+          ledger: parseLedgerSeq('1081'),
+          observedWasmHash: WASM_HASH,
+          pausedOnChain: false,
+          openingBalance: parseI128('0'),
+          attributedIn: parseNonNegativeI128('20000000'),
+          unattributedIn: parseNonNegativeI128('0'),
+          otherIn: parseNonNegativeI128('0'),
+          sweptOut: parseNonNegativeI128('0'),
+          rescuedOut: parseNonNegativeI128('8000000'),
+          clawbackOut: parseNonNegativeI128('0'),
+          evaluation: makeMatchEval(8_000_000n),
+        });
+        const cleared3 = await recordAuditedRescueReconciliation(client, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue3Id,
+          operatorId: 'op-sec',
+          note: 'Clear rescue #3 with dedicated run',
+          reconciliationRunId: postRescue3DedicatedRun.runId,
+        });
+        assert.equal(cleared3.rescueReconciliationRunId, postRescue3DedicatedRun.runId);
       } finally {
         client.release();
       }

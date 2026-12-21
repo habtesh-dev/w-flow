@@ -184,6 +184,7 @@ export async function inspectAndReconcileVault(params: {
             vaultId: freshVault.vaultId,
             haltReason: 'ARCHIVAL_OR_RPC_ERROR_HALTED',
             auditAction: 'VAULT_HALTED_KEEPER_ARCHIVAL_ERROR',
+            invalidateVerification: true,
             details: {
               providerId: err.providerId,
               error: err.message,
@@ -222,6 +223,7 @@ export async function inspectAndReconcileVault(params: {
             vaultId: freshVault.vaultId,
             haltReason: 'RPC_PROVIDER_DISAGREEMENT_HALTED',
             auditAction: 'VAULT_HALTED_KEEPER_PROVIDER_DISAGREEMENT',
+            invalidateVerification: true,
             details: {
               providerA: err.providerA,
               providerB: err.providerB,
@@ -423,12 +425,14 @@ export async function inspectAndReconcileVault(params: {
         alertCode: string,
         message: string,
         details: Record<string, unknown>,
+        invalidateVerification = false,
       ): Promise<void> => {
         await haltVaultForKeeperSafety(client, {
           vaultId: freshVault.vaultId,
           haltReason,
           auditAction,
           details,
+          invalidateVerification,
         });
         currentVaultStatus = 'HALTED';
         currentHaltReason = haltReason;
@@ -450,6 +454,7 @@ export async function inspectAndReconcileVault(params: {
             pinnedWasmHash,
             ledger: chainLedger.toString(10),
           },
+          true,
         );
       }
 
@@ -465,6 +470,7 @@ export async function inspectAndReconcileVault(params: {
             'VAULT_METADATA_MISMATCH_HALTED',
             msg,
             { protocolTag: vaultInfo.protocolTag, version: vaultInfo.version },
+            true,
           );
         }
       }
@@ -482,6 +488,7 @@ export async function inspectAndReconcileVault(params: {
             'NETWORK_ID_MISMATCH_HALTED',
             `On-chain network_id ${vaultInfo.networkIdHex} does not match configured passphrase hash ${expectedNetId}`,
             { observedNetworkIdHex: vaultInfo.networkIdHex, expectedNetworkIdHex: expectedNetId },
+            true,
           );
         }
       }
@@ -510,6 +517,7 @@ export async function inspectAndReconcileVault(params: {
               pauser: freshVault.pauserAddress,
             },
           },
+          true,
         );
       }
 

@@ -11,6 +11,7 @@ import {
   type StreamKind,
   type SweepBatchEntity,
   type SweepBatchState,
+  deriveVaultKeeperLockKey,
   parseContractId,
   parseHexSha256,
   parseI128,
@@ -355,11 +356,24 @@ export async function haltVaultForKeeperSafety(
     readonly haltReason: string;
     readonly auditAction: string;
     readonly details: Record<string, unknown>;
+    /**
+     * When true (Wasm, metadata, network_id, role, archival, or RPC disagreement halts),
+     * clears previously cached last_verified_wasm_hash and last_health_check_at so stale
+     * pre-incident verification evidence can never satisfy the operator resume gate.
+     */
+    readonly invalidateVerification?: boolean;
   },
 ): Promise<KeeperHaltResult> {
+  const invalidateVerification = params.invalidateVerification === true;
+
   return withClientTransaction(client, async (tx) => {
-    const cur = await tx.query<{ status: string; halt_reason: string | null }>(
-      `SELECT status, halt_reason
+    const cur = await tx.query<{
+      status: string;
+      halt_reason: string | null;
+      last_verified_wasm_hash: string | null;
+      last_health_check_at: Date | null;
+    }>(
+      `SELECT status, halt_reason, last_verified_wasm_hash, last_health_check_at
        FROM vaults
        WHERE vault_id = $1
        FOR UPDATE`,
@@ -378,7 +392,15 @@ export async function haltVaultForKeeperSafety(
       };
     }
 
-    if (existing.status === 'HALTED' && existing.halt_reason === params.haltReason) {
+    const needsInvalidation =
+      invalidateVerification &&
+      (existing.last_verified_wasm_hash !== null || existing.last_health_check_at !== null);
+
+    if (
+      existing.status === 'HALTED' &&
+      existing.halt_reason === params.haltReason &&
+      !needsInvalidation
+    ) {
       return {
         newlyHalted: false,
         previousStatus: existing.status,
@@ -387,19 +409,44 @@ export async function haltVaultForKeeperSafety(
       };
     }
 
-    await tx.query(
-      `UPDATE vaults
-       SET status = 'HALTED',
-           halt_reason = $2,
-           updated_at = now()
-       WHERE vault_id = $1 AND status <> 'RETIRED'`,
-      [params.vaultId, params.haltReason],
-    );
+    if (invalidateVerification) {
+      await tx.query(
+        `UPDATE vaults
+         SET status = 'HALTED',
+             halt_reason = $2,
+             halted_at = now(),
+             halt_seq = nextval('wflow_security_event_seq'),
+             last_verified_wasm_hash = NULL,
+             last_health_check_at = NULL,
+             last_health_check_seq = NULL,
+             updated_at = now()
+         WHERE vault_id = $1 AND status <> 'RETIRED'`,
+        [params.vaultId, params.haltReason],
+      );
+    } else {
+      await tx.query(
+        `UPDATE vaults
+         SET status = 'HALTED',
+             halt_reason = $2,
+             halted_at = CASE
+               WHEN status <> 'HALTED' OR halt_reason IS DISTINCT FROM $2 THEN now()
+               ELSE halted_at
+             END,
+             halt_seq = CASE
+               WHEN status <> 'HALTED' OR halt_reason IS DISTINCT FROM $2 THEN nextval('wflow_security_event_seq')
+               ELSE halt_seq
+             END,
+             updated_at = now()
+         WHERE vault_id = $1 AND status <> 'RETIRED'`,
+        [params.vaultId, params.haltReason],
+      );
+    }
 
     await appendKeeperAuditLog(tx, 'keeper', 'wflow-keeper', params.auditAction, 'vault', params.vaultId, {
       previousStatus: existing.status,
       previousHaltReason: existing.halt_reason,
       haltReason: params.haltReason,
+      verificationInvalidated: invalidateVerification,
       ...params.details,
     });
 
@@ -430,6 +477,7 @@ export async function recordKeeperHealthCheckOnly(
        SET paused_on_chain = $2,
            last_verified_wasm_hash = $3,
            last_health_check_at = now(),
+           last_health_check_seq = nextval('wflow_security_event_seq'),
            updated_at = now()
        WHERE vault_id = $1`,
       [params.vaultId, params.pausedOnChain, params.observedWasmHash],
@@ -437,13 +485,22 @@ export async function recordKeeperHealthCheckOnly(
   });
 }
 
+const DEFAULT_RESUME_MAX_HEALTH_AGE_SECONDS = 120;
+const DEFAULT_RESUME_MAX_RECON_AGE_SECONDS = 300;
+
 /**
  * Controlled, audited operator resume for a HALTED vault.
  *
- * Security invariants:
+ * Security invariants (hardened in Phase 4B.1 / A-01):
  * - NEVER invoked automatically by the Keeper polling loop.
- * - Requires explicit operator identity, non-empty reason, and a verified same-vault
- *   MATCH (delta_stroops = 0, wasm_hash_match = true) reconciliation run.
+ * - Acquires transaction-scoped `pg_try_advisory_xact_lock(deriveVaultKeeperLockKey(vaultId))`
+ *   so operator resume cannot race with an active Keeper RPC inspection or another recovery.
+ * - Requires explicit operator identity, non-empty reason, and a fresh, post-halt, latest
+ *   same-vault MATCH (delta_stroops = 0, wasm_hash_match = true) reconciliation run.
+ * - Requires a fresh, post-halt Keeper health/Wasm verification (`last_health_check_seq > halt_seq`,
+ *   `last_health_check_at >= halted_at`, age <= maxHealthAgeSeconds, matching `expected_wasm_hash`).
+ * - Verifies EVERY configured token in `vault_tokens` has a fresh, post-halt, latest MATCH run
+ *   with zero delta and valid Wasm verification, and that no newer non-MATCH run exists.
  * - Rejects fail-closed if the vault is not HALTED, is paused on-chain, still has ANY
  *   unreconciled wflow_rescue, still has ANY active in-flight sweep batch, or has missing/halted
  *   indexer streams.
@@ -456,11 +513,17 @@ export async function recordControlledOperatorVaultResume(
     readonly reason: string;
     readonly reconciliationRunId: string;
     readonly evidence?: Record<string, unknown>;
+    readonly maxHealthAgeSeconds?: number;
+    readonly maxReconAgeSeconds?: number;
+    readonly nowMs?: number;
   },
 ): Promise<ControlledVaultResumeResult> {
   const operatorId = params.operatorId.trim();
   const reason = params.reason.trim();
   const reconciliationRunId = params.reconciliationRunId.trim();
+  const maxHealthAgeSeconds = params.maxHealthAgeSeconds ?? DEFAULT_RESUME_MAX_HEALTH_AGE_SECONDS;
+  const maxReconAgeSeconds = params.maxReconAgeSeconds ?? DEFAULT_RESUME_MAX_RECON_AGE_SECONDS;
+  const nowMs = params.nowMs ?? Date.now();
 
   if (operatorId.length === 0) {
     throw new InvariantViolationError('operatorId is required for controlled vault resume');
@@ -471,17 +534,42 @@ export async function recordControlledOperatorVaultResume(
   if (reconciliationRunId.length === 0) {
     throw new InvariantViolationError('reconciliationRunId is required for controlled vault resume');
   }
+  if (!Number.isFinite(maxHealthAgeSeconds) || maxHealthAgeSeconds <= 0) {
+    throw new InvariantViolationError('maxHealthAgeSeconds must be a positive number');
+  }
+  if (!Number.isFinite(maxReconAgeSeconds) || maxReconAgeSeconds <= 0) {
+    throw new InvariantViolationError('maxReconAgeSeconds must be a positive number');
+  }
 
   return withClientTransaction(client, async (tx) => {
-    // Canonical lock order: lock vaults row FOR UPDATE first
+    // 1. Serialize with active Keeper inspections & concurrent operator recoveries via
+    //    transaction-scoped advisory lock (released automatically on COMMIT/ROLLBACK; zero nested locks).
+    const keeperLockKey = deriveVaultKeeperLockKey(params.vaultId);
+    const lockRes = await tx.query<{ acquired: boolean }>(
+      'SELECT pg_try_advisory_xact_lock($1::bigint) AS acquired',
+      [keeperLockKey.toString(10)],
+    );
+    if (lockRes.rows[0]?.acquired !== true) {
+      throw new SettlerConflictError(
+        `Cannot resume vault ${params.vaultId}: a Keeper inspection or concurrent operator recovery holds the vault keeper lock`,
+      );
+    }
+
+    // 2. Canonical row lock order: lock vaults row FOR UPDATE first
     const vRes = await tx.query<{
       status: string;
       paused_on_chain: boolean;
       halt_reason: string | null;
+      halted_at: Date | null;
+      halt_seq: string | null;
       expected_wasm_hash: string;
       last_verified_wasm_hash: string | null;
+      last_health_check_at: Date | null;
+      last_health_check_seq: string | null;
     }>(
-      `SELECT status, paused_on_chain, halt_reason, expected_wasm_hash, last_verified_wasm_hash
+      `SELECT status, paused_on_chain, halt_reason, halted_at, halt_seq::text,
+              expected_wasm_hash, last_verified_wasm_hash, last_health_check_at,
+              last_health_check_seq::text
        FROM vaults
        WHERE vault_id = $1
        FOR UPDATE`,
@@ -496,21 +584,52 @@ export async function recordControlledOperatorVaultResume(
         `Controlled resume requires vault status HALTED (current status=${vRow.status})`,
       );
     }
+    if (vRow.halted_at === null || vRow.halt_seq === null) {
+      throw new InvariantViolationError(
+        `Cannot resume vault ${params.vaultId}: missing halted_at/halt_seq boundary metadata`,
+      );
+    }
+    const haltedAt = vRow.halted_at;
+    const haltSeq = BigInt(vRow.halt_seq);
+
     if (vRow.paused_on_chain) {
       throw new SettlerConflictError(
         `Cannot resume vault ${params.vaultId} while paused_on_chain is TRUE; unpause on-chain first`,
       );
     }
+
+    // 3. Require fresh, post-halt health check and Wasm verification
     if (
       vRow.last_verified_wasm_hash === null ||
       vRow.last_verified_wasm_hash !== vRow.expected_wasm_hash
     ) {
       throw new SettlerConflictError(
-        `Cannot resume vault ${params.vaultId}: last_verified_wasm_hash does not match expected_wasm_hash`,
+        `Cannot resume vault ${params.vaultId}: last_verified_wasm_hash is missing or does not match expected_wasm_hash`,
+      );
+    }
+    if (vRow.last_health_check_at === null || vRow.last_health_check_seq === null) {
+      throw new SettlerConflictError(
+        `Cannot resume vault ${params.vaultId}: missing post-halt health check`,
+      );
+    }
+    const lastHealthCheckSeq = BigInt(vRow.last_health_check_seq);
+    if (
+      lastHealthCheckSeq <= haltSeq ||
+      vRow.last_health_check_at.getTime() < haltedAt.getTime()
+    ) {
+      throw new SettlerConflictError(
+        `Cannot resume vault ${params.vaultId}: last health check predates halt boundary (healthSeq=${lastHealthCheckSeq.toString(10)}, haltSeq=${haltSeq.toString(10)})`,
+      );
+    }
+    const healthAgeMs = nowMs - vRow.last_health_check_at.getTime();
+    if (healthAgeMs > maxHealthAgeSeconds * 1_000) {
+      throw new SettlerConflictError(
+        `Cannot resume vault ${params.vaultId}: health check is stale (${Math.floor(healthAgeMs / 1_000)}s > ${maxHealthAgeSeconds}s)`,
       );
     }
 
-    // Verify reconciliationRunId belongs to this vault, is MATCH, delta = 0, and wasm_hash_match = true
+    // 4. Verify supplied reconciliationRunId belongs to this vault, is post-halt, fresh, zero-delta MATCH,
+    //    Wasm-verified, belongs to a configured token, and is the LATEST run for its token.
     const reconRes = await tx.query<{
       vault_id: string;
       status: string;
@@ -518,8 +637,11 @@ export async function recordControlledOperatorVaultResume(
       wasm_hash_match: boolean;
       sac_contract_id: string;
       ledger: string;
+      checked_at: Date;
+      run_seq: string;
     }>(
-      `SELECT vault_id, status, delta_stroops::text, wasm_hash_match, sac_contract_id, ledger::text
+      `SELECT vault_id, status, delta_stroops::text, wasm_hash_match, sac_contract_id,
+              ledger::text, checked_at, run_seq::text
        FROM reconciliation_runs
        WHERE run_id = $1`,
       [reconciliationRunId],
@@ -538,8 +660,115 @@ export async function recordControlledOperatorVaultResume(
         `Reconciliation run ${reconciliationRunId} is not a zero-delta Wasm-verified MATCH (status=${recon.status}, delta=${recon.delta_stroops}, wasmMatch=${String(recon.wasm_hash_match)})`,
       );
     }
+    const reconRunSeq = BigInt(recon.run_seq);
+    if (reconRunSeq <= haltSeq || recon.checked_at.getTime() < haltedAt.getTime()) {
+      throw new InvariantViolationError(
+        `Reconciliation run ${reconciliationRunId} predates vault halt boundary (runSeq=${reconRunSeq.toString(10)}, haltSeq=${haltSeq.toString(10)})`,
+      );
+    }
+    const reconAgeMs = nowMs - recon.checked_at.getTime();
+    if (reconAgeMs > maxReconAgeSeconds * 1_000) {
+      throw new InvariantViolationError(
+        `Reconciliation run ${reconciliationRunId} is stale (${Math.floor(reconAgeMs / 1_000)}s > ${maxReconAgeSeconds}s)`,
+      );
+    }
 
-    // Block resume if ANY unreconciled wflow_rescue remains
+    const configuredTokens = await listAllVaultTokensForKeeper(tx, params.vaultId);
+    const reconToken = parseContractId(recon.sac_contract_id.trim());
+    if (
+      configuredTokens.length > 0 &&
+      !configuredTokens.some((tok) => tok.sacContractId === reconToken)
+    ) {
+      throw new InvariantViolationError(
+        `Reconciliation run ${reconciliationRunId} targets unconfigured token ${reconToken} for vault ${params.vaultId}`,
+      );
+    }
+
+    // Verify supplied run is the latest run for its token (not superseded by any newer run)
+    const latestForSuppliedRes = await tx.query<{
+      run_id: string;
+      status: string;
+      run_seq: string;
+    }>(
+      `SELECT run_id, status, reconciliation_runs.run_seq
+       FROM reconciliation_runs
+       WHERE vault_id = $1 AND sac_contract_id = $2
+       ORDER BY reconciliation_runs.run_seq DESC, reconciliation_runs.checked_at DESC
+       LIMIT 1`,
+      [params.vaultId, reconToken],
+    );
+    const latestForSupplied = latestForSuppliedRes.rows[0];
+    if (!latestForSupplied || latestForSupplied.run_id !== reconciliationRunId) {
+      throw new InvariantViolationError(
+        `Reconciliation run ${reconciliationRunId} is outdated/superseded for token ${reconToken} (latest run=${latestForSupplied?.run_id ?? 'none'}, status=${latestForSupplied?.status ?? 'none'})`,
+      );
+    }
+
+    // 5. Verify EVERY configured token on this vault has a fresh, post-halt, latest zero-delta MATCH run
+    const verifiedTokenRuns: Record<string, string> = {};
+    for (const tok of configuredTokens) {
+      const tokLatestRes = await tx.query<{
+        run_id: string;
+        status: string;
+        delta_stroops: string;
+        wasm_hash_match: boolean;
+        checked_at: Date;
+        run_seq: string;
+      }>(
+        `SELECT run_id, status, delta_stroops::text, wasm_hash_match, checked_at, reconciliation_runs.run_seq
+         FROM reconciliation_runs
+         WHERE vault_id = $1 AND sac_contract_id = $2
+         ORDER BY reconciliation_runs.run_seq DESC, reconciliation_runs.checked_at DESC
+         LIMIT 1`,
+        [params.vaultId, tok.sacContractId],
+      );
+      const tokLatest = tokLatestRes.rows[0];
+      if (!tokLatest) {
+        throw new InvariantViolationError(
+          `Cannot resume vault ${params.vaultId}: configured token ${tok.sacContractId} has no reconciliation evidence`,
+        );
+      }
+      if (
+        tokLatest.status !== 'MATCH' ||
+        parseI128(tokLatest.delta_stroops) !== 0n ||
+        !tokLatest.wasm_hash_match
+      ) {
+        throw new InvariantViolationError(
+          `Cannot resume vault ${params.vaultId}: configured token ${tok.sacContractId} latest reconciliation is ${tokLatest.status} (delta=${tokLatest.delta_stroops}, wasmMatch=${String(tokLatest.wasm_hash_match)})`,
+        );
+      }
+      const tokRunSeq = BigInt(tokLatest.run_seq);
+      if (tokRunSeq <= haltSeq || tokLatest.checked_at.getTime() < haltedAt.getTime()) {
+        throw new InvariantViolationError(
+          `Cannot resume vault ${params.vaultId}: configured token ${tok.sacContractId} latest reconciliation predates halt boundary`,
+        );
+      }
+      const tokAgeMs = nowMs - tokLatest.checked_at.getTime();
+      if (tokAgeMs > maxReconAgeSeconds * 1_000) {
+        throw new InvariantViolationError(
+          `Cannot resume vault ${params.vaultId}: configured token ${tok.sacContractId} latest reconciliation is stale (${Math.floor(tokAgeMs / 1_000)}s > ${maxReconAgeSeconds}s)`,
+        );
+      }
+      verifiedTokenRuns[tok.sacContractId] = tokLatest.run_id;
+    }
+
+    // 6. Reject if any newer non-MATCH run exists anywhere on the vault (even for a removed/other token)
+    const newerFailureRes = await tx.query<{ run_id: string; sac_contract_id: string; status: string }>(
+      `SELECT run_id, sac_contract_id, status
+       FROM reconciliation_runs
+       WHERE vault_id = $1
+         AND (run_seq > $2::bigint OR checked_at > $3)
+         AND status <> 'MATCH'
+       LIMIT 1`,
+      [params.vaultId, reconRunSeq.toString(10), recon.checked_at],
+    );
+    if (newerFailureRes.rows[0]) {
+      throw new InvariantViolationError(
+        `Cannot resume vault ${params.vaultId}: newer non-MATCH reconciliation run ${newerFailureRes.rows[0].run_id} (${newerFailureRes.rows[0].status}) invalidates evidence`,
+      );
+    }
+
+    // 7. Block resume if ANY unreconciled wflow_rescue remains
     const unreconciledRescue = await findUnreconciledRescueForVault(tx, params.vaultId);
     if (unreconciledRescue) {
       throw new SettlerConflictError(
@@ -547,7 +776,7 @@ export async function recordControlledOperatorVaultResume(
       );
     }
 
-    // Block resume if ANY active in-flight sweep batch remains unresolved
+    // 8. Block resume if ANY active in-flight sweep batch remains unresolved
     const activeBatch = await findActiveSweepBatchForVault(tx, params.vaultId);
     if (activeBatch) {
       throw new SettlerConflictError(
@@ -555,7 +784,7 @@ export async function recordControlledOperatorVaultResume(
       );
     }
 
-    // Block resume if indexer streams are missing or halted
+    // 9. Block resume if indexer streams are missing or halted
     const idxSnap = await getVaultIndexerActivitySnapshot(tx, params.vaultId, null);
     if (idxSnap.missingStreamCount > 0 || idxSnap.haltedStreams.length > 0) {
       throw new SettlerConflictError(
@@ -567,6 +796,8 @@ export async function recordControlledOperatorVaultResume(
       `UPDATE vaults
        SET status = 'ACTIVE',
            halt_reason = NULL,
+           halted_at = NULL,
+           halt_seq = NULL,
            updated_at = now()
        WHERE vault_id = $1 AND status = 'HALTED'
        RETURNING updated_at`,
@@ -588,9 +819,13 @@ export async function recordControlledOperatorVaultResume(
         operatorId,
         reason,
         previousHaltReason: vRow.halt_reason,
+        previousHaltedAt: haltedAt.toISOString(),
+        previousHaltSeq: haltSeq.toString(10),
         reconciliationRunId,
+        reconciliationRunSeq: reconRunSeq.toString(10),
         reconciliationLedger: recon.ledger,
-        reconciliationToken: recon.sac_contract_id,
+        reconciliationToken: reconToken,
+        verifiedTokenRuns,
         evidence: params.evidence ?? {},
         resumedAt: resumedAt.toISOString(),
       },

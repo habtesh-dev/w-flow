@@ -317,6 +317,8 @@ export async function haltStreamFailClosed(
         `UPDATE vaults
          SET status = 'HALTED',
              halt_reason = $2,
+             halted_at = now(),
+             halt_seq = nextval('wflow_security_event_seq'),
              updated_at = now()
          WHERE vault_id = $1 AND status <> 'RETIRED'`,
         [params.stream.vaultId, params.haltVaultReason],
@@ -693,6 +695,8 @@ export async function commitIndexedPage(
           `UPDATE vaults
            SET status = 'HALTED',
                halt_reason = 'CLAWBACK_HALTED',
+               halted_at = now(),
+               halt_seq = nextval('wflow_security_event_seq'),
                updated_at = now()
            WHERE vault_id = $1 AND status <> 'RETIRED'`,
           [stream.vaultId],
@@ -804,6 +808,8 @@ export async function commitIndexedPage(
               `UPDATE vaults
                SET status = 'HALTED',
                    halt_reason = 'SWEEP_ATTRIBUTE_MISMATCH_RECONCILIATION_REQUIRED',
+                   halted_at = now(),
+                   halt_seq = nextval('wflow_security_event_seq'),
                    updated_at = now()
                WHERE vault_id = $1 AND status <> 'RETIRED'`,
               [stream.vaultId],
@@ -865,6 +871,8 @@ export async function commitIndexedPage(
               `UPDATE vaults
                SET status = 'HALTED',
                    halt_reason = 'CROSS_VAULT_SWEEP_ID_COLLISION',
+                   halted_at = now(),
+                   halt_seq = nextval('wflow_security_event_seq'),
                    updated_at = now()
                WHERE vault_id = $1 AND status <> 'RETIRED'`,
               [stream.vaultId],
@@ -928,6 +936,8 @@ export async function commitIndexedPage(
               `UPDATE vaults
                SET status = 'HALTED',
                    halt_reason = 'NONCE_CONFLICT_RECONCILIATION_REQUIRED',
+                   halted_at = now(),
+                   halt_seq = nextval('wflow_security_event_seq'),
                    updated_at = now()
                WHERE vault_id = $1 AND status <> 'RETIRED'`,
               [stream.vaultId],
@@ -996,6 +1006,8 @@ export async function commitIndexedPage(
                 `UPDATE vaults
                  SET status = 'HALTED',
                      halt_reason = 'POST_RESTORE_SWEEP_RECONCILIATION_REQUIRED',
+                     halted_at = now(),
+                     halt_seq = nextval('wflow_security_event_seq'),
                      updated_at = now()
                  WHERE vault_id = $1 AND status <> 'RETIRED'`,
                 [stream.vaultId],

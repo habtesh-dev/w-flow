@@ -695,27 +695,72 @@ export async function recordAuditedRescueReconciliation(
   }
 
   return withClientTransaction(client, async (tx) => {
-    // Lock target rescue batch first and verify it is an unreconciled rescue belonging to vaultId
+    // Canonical lock order: lock vaults row FIRST to serialize concurrent rescue clearances,
+    // pre-flight reconciliations, and operator vault resumes on the same vault.
+    const vaultLockRes = await tx.query<{ vault_id: string }>(
+      `SELECT vault_id
+       FROM vaults
+       WHERE vault_id = $1
+       FOR UPDATE`,
+      [params.vaultId],
+    );
+    if (vaultLockRes.rows.length !== 1) {
+      throw new SettlerConflictError(`Vault ${params.vaultId} not found`);
+    }
+
+    // Lock target rescue batch and verify it is an unreconciled CONFIRMED rescue belonging to vaultId
     const targetRes = await tx.query<{
       sweep_batch_id: string;
       sac_contract_id: string;
       is_rescue: boolean;
+      state: string;
+      expected_nonce: string;
+      amount_stroops: string;
+      confirmed_ledger: string | null;
       last_reconciled_at: Date | null;
+      rescue_reconciliation_run_id: string | null;
+      created_at: Date;
+      created_seq: string;
     }>(
-      `SELECT sweep_batch_id, sac_contract_id, is_rescue, last_reconciled_at
+      `SELECT sweep_batch_id, sac_contract_id, is_rescue, state, expected_nonce::text,
+              amount_stroops::text, confirmed_ledger::text, last_reconciled_at,
+              rescue_reconciliation_run_id, created_at, created_seq::text
        FROM sweep_batches
        WHERE vault_id = $1 AND sweep_batch_id = $2
        FOR UPDATE`,
       [params.vaultId, params.sweepBatchId],
     );
     const target = targetRes.rows[0];
-    if (!target || !target.is_rescue || target.last_reconciled_at !== null) {
+    if (
+      !target ||
+      !target.is_rescue ||
+      target.last_reconciled_at !== null ||
+      target.rescue_reconciliation_run_id !== null
+    ) {
       throw new SettlerConflictError(
         `Rescue batch ${params.sweepBatchId} not found or already reconciled for vault ${params.vaultId}`,
       );
     }
+    if (target.state !== 'CONFIRMED') {
+      throw new InvariantViolationError(
+        `Rescue batch ${params.sweepBatchId} must be CONFIRMED before clearance (state=${target.state})`,
+      );
+    }
+    if (target.confirmed_ledger === null) {
+      throw new InvariantViolationError(
+        `Rescue batch ${params.sweepBatchId} has NULL confirmed_ledger; fail-closed refusing clearance without confirmed ledger proof`,
+      );
+    }
+    const targetConfirmedLedger = parseLedgerSeq(target.confirmed_ledger);
+    const targetExpectedNonce = parseU64(target.expected_nonce);
+    const targetAmountStroops = parsePositiveI128(target.amount_stroops);
+    const targetCreatedSeq = BigInt(target.created_seq);
+    const targetSac = target.sac_contract_id.trim();
 
-    // Verify the cited reconciliation_runs evidence row belongs to this vault & token, matched Wasm, and has zero drift
+    // Verify the cited reconciliation_runs evidence row belongs to this vault & token, matched Wasm,
+    // has zero drift, post-dates the rescue ledger/timestamp/causal sequence, accounts for the
+    // cumulative rescued total through expected_nonce, is not invalidated by a newer non-MATCH run,
+    // and has not already been used to clear another rescue batch.
     const reconRes = await tx.query<{
       run_id: string;
       vault_id: string;
@@ -724,11 +769,13 @@ export async function recordAuditedRescueReconciliation(
       wasm_hash_match: boolean;
       status: ReconciliationStatus;
       on_chain_balance: string;
+      rescued_out: string;
       delta_stroops: string;
       checked_at: Date;
+      run_seq: string;
     }>(
-      `SELECT run_id, vault_id, sac_contract_id, ledger, wasm_hash_match, status,
-              on_chain_balance, delta_stroops, checked_at
+      `SELECT run_id, vault_id, sac_contract_id, ledger::text, wasm_hash_match, status,
+              on_chain_balance::text, rescued_out::text, delta_stroops::text, checked_at, run_seq::text
        FROM reconciliation_runs
        WHERE run_id = $1`,
       [params.reconciliationRunId],
@@ -744,14 +791,81 @@ export async function recordAuditedRescueReconciliation(
         `Reconciliation evidence run ${params.reconciliationRunId} belongs to a different vault`,
       );
     }
-    if (recon.sac_contract_id.trim() !== target.sac_contract_id.trim()) {
+    if (recon.sac_contract_id.trim() !== targetSac) {
       throw new InvariantViolationError(
-        `Reconciliation evidence run ${params.reconciliationRunId} targets token ${recon.sac_contract_id.trim()}, not rescue token ${target.sac_contract_id.trim()}`,
+        `Reconciliation evidence run ${params.reconciliationRunId} targets token ${recon.sac_contract_id.trim()}, not rescue token ${targetSac}`,
       );
     }
     if (recon.status !== 'MATCH' || !recon.wasm_hash_match || parseI128(recon.delta_stroops) !== 0n) {
       throw new InvariantViolationError(
         `Cannot clear rescue reconciliation with non-MATCH evidence run (status=${recon.status}, wasm_hash_match=${String(recon.wasm_hash_match)}, delta=${recon.delta_stroops})`,
+      );
+    }
+
+    const reconLedger = parseLedgerSeq(recon.ledger);
+    if (reconLedger < targetConfirmedLedger) {
+      throw new InvariantViolationError(
+        `Reconciliation evidence run ${params.reconciliationRunId} ledger (${reconLedger.toString(10)}) predates rescue confirmed_ledger (${targetConfirmedLedger.toString(10)})`,
+      );
+    }
+
+    const reconRunSeq = BigInt(recon.run_seq);
+    if (recon.checked_at.getTime() < target.created_at.getTime() || reconRunSeq <= targetCreatedSeq) {
+      throw new InvariantViolationError(
+        `Reconciliation evidence run ${params.reconciliationRunId} (checked_at=${recon.checked_at.toISOString()}, runSeq=${reconRunSeq.toString(10)}) predates rescue batch ${params.sweepBatchId} (created_at=${target.created_at.toISOString()}, createdSeq=${targetCreatedSeq.toString(10)})`,
+      );
+    }
+
+    // Cumulative rescued_out proof through target.expected_nonce
+    const priorRescuedRes = await tx.query<{ prior_rescued: string }>(
+      `SELECT COALESCE(SUM(amount_stroops), 0)::text AS prior_rescued
+       FROM sweep_batches
+       WHERE vault_id = $1
+         AND sac_contract_id = $2
+         AND is_rescue = TRUE
+         AND state = 'CONFIRMED'
+         AND sweep_batch_id <> $3
+         AND expected_nonce <= $4::numeric`,
+      [params.vaultId, targetSac, params.sweepBatchId, targetExpectedNonce.toString(10)],
+    );
+    const priorRescued = parseNonNegativeI128(priorRescuedRes.rows[0]?.prior_rescued ?? '0');
+    const requiredCumulativeRescued = priorRescued + targetAmountStroops;
+    const reconRescuedOut = parseNonNegativeI128(recon.rescued_out);
+    if (reconRescuedOut < requiredCumulativeRescued) {
+      throw new InvariantViolationError(
+        `Reconciliation evidence run ${params.reconciliationRunId} rescued_out (${reconRescuedOut.toString(10)}) is below required cumulative rescued amount (${requiredCumulativeRescued.toString(10)}) through nonce ${targetExpectedNonce.toString(10)}`,
+      );
+    }
+
+    // Reject if any newer non-MATCH run invalidates the cited MATCH run
+    const newerNonMatchRes = await tx.query<{ run_id: string; status: string }>(
+      `SELECT run_id, status
+       FROM reconciliation_runs
+       WHERE vault_id = $1
+         AND sac_contract_id = $2
+         AND (run_seq > $3::bigint OR checked_at > $4)
+         AND status <> 'MATCH'
+       LIMIT 1`,
+      [params.vaultId, targetSac, reconRunSeq.toString(10), recon.checked_at],
+    );
+    if (newerNonMatchRes.rows[0]) {
+      throw new InvariantViolationError(
+        `Reconciliation evidence run ${params.reconciliationRunId} was invalidated by newer non-MATCH run ${newerNonMatchRes.rows[0].run_id} (${newerNonMatchRes.rows[0].status})`,
+      );
+    }
+
+    // Reject reuse of a reconciliation_run_id across distinct rescue batches
+    const dupReuseRes = await tx.query<{ sweep_batch_id: string }>(
+      `SELECT sweep_batch_id
+       FROM sweep_batches
+       WHERE rescue_reconciliation_run_id = $1
+         AND sweep_batch_id <> $2
+       LIMIT 1`,
+      [params.reconciliationRunId, params.sweepBatchId],
+    );
+    if (dupReuseRes.rows[0]) {
+      throw new InvariantViolationError(
+        `Reconciliation evidence run ${params.reconciliationRunId} was already used to clear rescue batch ${dupReuseRes.rows[0].sweep_batch_id}`,
       );
     }
 
@@ -792,14 +906,18 @@ export async function recordAuditedRescueReconciliation(
         operatorId: params.operatorId.trim(),
         reason: params.note.trim(),
         reconciliationRunId: recon.run_id,
+        reconciliationRunSeq: reconRunSeq.toString(10),
         reconciliationLedger: recon.ledger,
         reconciliationStatus: recon.status,
         reconciliationDeltaStroops: recon.delta_stroops,
+        reconciliationRescuedOutStroops: recon.rescued_out,
+        requiredCumulativeRescuedStroops: requiredCumulativeRescued.toString(10),
         reconciliationOnChainBalance: recon.on_chain_balance,
         reconciliationCheckedAt: recon.checked_at.toISOString(),
         reconciledAt: row.last_reconciled_at?.toISOString() ?? null,
         sweepId: row.sweep_id.trim(),
         expectedNonce: row.expected_nonce,
+        confirmedLedger: targetConfirmedLedger.toString(10),
         amountStroops: row.amount_stroops,
         evidence: params.evidence ?? {},
       },
@@ -1045,7 +1163,7 @@ export async function getLatestReconciliationForToken(
     `SELECT run_id, status, ledger, delta_stroops, checked_at
      FROM reconciliation_runs
      WHERE vault_id = $1 AND sac_contract_id = $2
-     ORDER BY checked_at DESC
+     ORDER BY run_seq DESC, checked_at DESC
      LIMIT 1`,
     [vaultId, sacContractId],
   );
@@ -1090,11 +1208,25 @@ export async function recordPreflightHealthAndReconciliation(
     const runId = crypto.randomUUID();
 
     // Canonical lock order: vaults first
+    // On non-MATCH (DRIFT_HALTED / WASM_MISMATCH_HALTED): bump halted_at = now(), invalidate
+    // last_health_check_at (and last_verified_wasm_hash on Wasm mismatch) so stale verification
+    // cannot satisfy post-halt operator resume.
+    // On MATCH: refresh health check + verified Wasm hash without ever auto-resuming a HALTED vault.
     await tx.query(
       `UPDATE vaults
        SET paused_on_chain = $2,
-           last_verified_wasm_hash = $3,
-           last_health_check_at = now(),
+           last_verified_wasm_hash = CASE
+             WHEN $4 = 'WASM_MISMATCH_HALTED' THEN NULL
+             ELSE $3
+           END,
+           last_health_check_at = CASE
+             WHEN $4 = 'MATCH' THEN now()
+             ELSE NULL
+           END,
+           last_health_check_seq = CASE
+             WHEN $4 = 'MATCH' THEN nextval('wflow_security_event_seq')
+             ELSE NULL
+           END,
            status = CASE
              WHEN $4 <> 'MATCH' AND status <> 'RETIRED' THEN 'HALTED'
              ELSE status
@@ -1102,6 +1234,14 @@ export async function recordPreflightHealthAndReconciliation(
            halt_reason = CASE
              WHEN $4 <> 'MATCH' AND status <> 'RETIRED' THEN $4
              ELSE halt_reason
+           END,
+           halted_at = CASE
+             WHEN $4 <> 'MATCH' AND status <> 'RETIRED' THEN now()
+             ELSE halted_at
+           END,
+           halt_seq = CASE
+             WHEN $4 <> 'MATCH' AND status <> 'RETIRED' THEN nextval('wflow_security_event_seq')
+             ELSE halt_seq
            END,
            updated_at = now()
        WHERE vault_id = $1`,
@@ -1193,6 +1333,11 @@ export async function haltVaultForSettlerSafety(
       `UPDATE vaults
        SET status = 'HALTED',
            halt_reason = $2,
+           halted_at = now(),
+           halt_seq = nextval('wflow_security_event_seq'),
+           last_verified_wasm_hash = NULL,
+           last_health_check_at = NULL,
+           last_health_check_seq = NULL,
            updated_at = now()
        WHERE vault_id = $1 AND status <> 'RETIRED'`,
       [params.vaultId, params.haltReason],

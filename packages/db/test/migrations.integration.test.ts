@@ -71,13 +71,14 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
     assert.equal(row.data_checksums, 'on');
   });
 
-  it('applies 0001 through 0004 cleanly, preserves 0001/0002/0003 checksums, enforces same-vault destination FK, and is idempotent on re-run', async () => {
+  it('applies 0001 through 0005 cleanly, preserves 0001-0004 checksums, enforces same-vault destination FK, and is idempotent on re-run', async () => {
     const first = await runMigrations(testPool, MIGRATIONS_DIR);
     assert.deepEqual(first.applied, [
       '0001_init.sql',
       '0002_indexer_metadata.sql',
       '0003_settler_audit.sql',
       '0004_control_plane_tenants.sql',
+      '0005_security_reconciliation_hardening.sql',
     ]);
     assert.deepEqual(first.alreadyApplied, []);
 
@@ -97,7 +98,11 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
       byVersion.get('0003_settler_audit.sql'),
       'fc4b5c2e16bfccf6366b4b709ef46d6befa1185047733bb207f0c82f87c5fb5c',
     );
-    assert.match(byVersion.get('0004_control_plane_tenants.sql') ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(
+      byVersion.get('0004_control_plane_tenants.sql'),
+      '5612a7a915254fb4c0b355381b757f9f321ac518a9dd2b49ece2e48175cd26c2',
+    );
+    assert.match(byVersion.get('0005_security_reconciliation_hardening.sql') ?? '', /^[0-9a-f]{64}$/);
 
     const second = await runMigrations(testPool, MIGRATIONS_DIR);
     assert.deepEqual(second.applied, []);
@@ -106,6 +111,7 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
       '0002_indexer_metadata.sql',
       '0003_settler_audit.sql',
       '0004_control_plane_tenants.sql',
+      '0005_security_reconciliation_hardening.sql',
     ]);
   });
 
@@ -258,5 +264,91 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
     );
     assert.equal(reacquiredAfterDestroy.acquired, true);
     assert.equal(reacquiredAfterDestroy.result, 'fresh-session-acquired');
+  });
+
+  it('applies migration 0005 cleanly onto an existing 0001-0004 database and conservatively stamps pre-existing HALTED vaults', async () => {
+    const upgradeSchema = createTempSchemaName();
+    const tempMigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wflow-mig-0005-upgrade-'));
+    const env = loadDbEnv();
+    await adminPool.query(`CREATE SCHEMA ${upgradeSchema}`);
+    const upgradePool = createDbPool(env.DATABASE_URL, {
+      options: `-c search_path=${upgradeSchema}`,
+    });
+    try {
+      // 1. Copy only 0001-0004 first and apply them
+      for (const f of [
+        '0001_init.sql',
+        '0002_indexer_metadata.sql',
+        '0003_settler_audit.sql',
+        '0004_control_plane_tenants.sql',
+      ]) {
+        fs.copyFileSync(path.join(MIGRATIONS_DIR, f), path.join(tempMigDir, f));
+      }
+      const pre = await runMigrations(upgradePool, tempMigDir);
+      assert.equal(pre.applied.length, 4);
+
+      // 2. Seed an already-HALTED vault and a pre-migration MATCH reconciliation_runs row
+      const preHaltedVaultId = crypto.randomUUID();
+      const preMatchRunId = crypto.randomUUID();
+      await upgradePool.query(
+        `INSERT INTO vaults (
+           vault_id, network_passphrase, contract_id, expected_wasm_hash,
+           status, halt_reason, admin_address, sweeper_address, pauser_address,
+           opening_ledger, last_verified_wasm_hash, last_health_check_at
+         ) VALUES ($1, $2, $3, $4, 'HALTED', 'PRE_MIGRATION_HALT', $5, $5, $5, 1000, $4, now())`,
+        [
+          preHaltedVaultId,
+          'Test SDF Network ; September 2015',
+          SAMPLE_VAULT_C,
+          SAMPLE_WASM_HASH,
+          SAMPLE_G_ADDR,
+        ],
+      );
+      await upgradePool.query(
+        `INSERT INTO reconciliation_runs (
+           run_id, vault_id, sac_contract_id, ledger, wasm_hash_observed, wasm_hash_match,
+           opening_balance, attributed_in, unattributed_in, other_in,
+           swept_out, rescued_out, clawback_out, expected_balance, on_chain_balance,
+           delta_stroops, status
+         ) VALUES ($1, $2, $3, 1005, $4, TRUE, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'MATCH')`,
+        [preMatchRunId, preHaltedVaultId, SAMPLE_SAC_C, SAMPLE_WASM_HASH],
+      );
+
+      // 3. Apply migration 0005 on top of the populated database
+      fs.copyFileSync(
+        path.join(MIGRATIONS_DIR, '0005_security_reconciliation_hardening.sql'),
+        path.join(tempMigDir, '0005_security_reconciliation_hardening.sql'),
+      );
+      const post = await runMigrations(upgradePool, tempMigDir);
+      assert.deepEqual(post.applied, ['0005_security_reconciliation_hardening.sql']);
+
+      // 4. Verify conservative backfill: halt_seq > preMatch.run_seq and last_health_check_seq IS NULL
+      const vRow = (
+        await upgradePool.query<{
+          halted_at: Date | null;
+          halt_seq: string | null;
+          last_health_check_seq: string | null;
+        }>('SELECT halted_at, halt_seq::text, last_health_check_seq::text FROM vaults WHERE vault_id = $1', [
+          preHaltedVaultId,
+        ])
+      ).rows[0]!;
+      const rRow = (
+        await upgradePool.query<{ run_seq: string }>(
+          'SELECT run_seq::text FROM reconciliation_runs WHERE run_id = $1',
+          [preMatchRunId],
+        )
+      ).rows[0]!;
+      assert.ok(vRow.halted_at instanceof Date);
+      assert.ok(vRow.halt_seq !== null);
+      assert.equal(vRow.last_health_check_seq, null);
+      assert.ok(
+        BigInt(vRow.halt_seq) > BigInt(rRow.run_seq),
+        'Pre-existing HALTED vault halt_seq must strictly exceed all pre-migration reconciliation run_seq values',
+      );
+    } finally {
+      await upgradePool.end();
+      await adminPool.query(`DROP SCHEMA IF EXISTS ${upgradeSchema} CASCADE`);
+      fs.rmSync(tempMigDir, { recursive: true, force: true });
+    }
   });
 });
