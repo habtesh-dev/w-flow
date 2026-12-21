@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import net from 'node:net';
 import type { Pool } from 'pg';
 import type { Logger } from 'pino';
 import { z } from 'zod';
@@ -38,9 +39,14 @@ import {
   type AuthenticatedPrincipal,
   authenticateBearerRequest,
   generateApiKey,
+  parseBearerApiKey,
   requireScope,
 } from './auth.js';
-import { type ControlPlaneConfig, loadDefaultPinnedWasmHash } from './config.js';
+import {
+  type ControlPlaneConfig,
+  loadDefaultPinnedWasmHash,
+  normalizeIpAddress,
+} from './config.js';
 import { ControlPlaneRateLimiter, type RateLimitResult } from './rate-limit.js';
 
 export const REQUIRED_CONTROL_PLANE_MIGRATION = '0004_control_plane_tenants.sql';
@@ -161,17 +167,71 @@ function resolveRequestId(req: IncomingMessage): string {
   return crypto.randomUUID();
 }
 
-function resolveClientIp(req: IncomingMessage, trustTlsProxy: boolean): string {
-  if (trustTlsProxy) {
-    const xff = getHeaderSingle(req, 'x-forwarded-for');
-    if (xff) {
-      const first = xff.split(',')[0]?.trim();
-      if (first && first.length <= 64) {
-        return first;
-      }
-    }
+export interface ClientIpTrustOptions {
+  readonly trustTlsProxy: boolean;
+  readonly trustedProxyHops: number;
+  readonly trustedProxyIps: readonly string[];
+}
+
+/**
+ * Derive the client IP safely using a fail-closed, right-indexed trusted-hop policy (B-01):
+ * - When `trustTlsProxy` is false or `trustedProxyHops < 1`, ALWAYS ignores `X-Forwarded-For`
+ *   and returns the normalized direct TCP peer IP.
+ * - When `trustedProxyIps` is empty OR does not contain the normalized direct TCP peer IP,
+ *   ALWAYS fails closed and returns the normalized direct TCP peer IP (never trusts arbitrary peers).
+ * - Joins duplicate `X-Forwarded-For` headers, splits on commas, and selects
+ *   `entries[entries.length - trustedProxyHops]` (ignoring client-spoofed leftmost entries appended
+ *   before the trusted reverse proxy).
+ * - Validates the selected candidate via `net.isIP()`; malformed, missing, or short chains fail
+ *   closed back to the normalized direct TCP peer IP.
+ */
+export function resolveClientIp(
+  req: Pick<IncomingMessage, 'headers' | 'socket'>,
+  options: ClientIpTrustOptions,
+): string {
+  const peerIp = normalizeIpAddress(req.socket?.remoteAddress) || 'unknown';
+  if (!options.trustTlsProxy || options.trustedProxyHops < 1) {
+    return peerIp;
   }
-  return req.socket.remoteAddress ?? 'unknown';
+
+  if (options.trustedProxyIps.length === 0) {
+    return peerIp;
+  }
+
+  const peerIsTrustedProxy = options.trustedProxyIps.some((allowed) => {
+    const normalizedAllowed = normalizeIpAddress(allowed);
+    return (
+      normalizedAllowed.length > 0 &&
+      net.isIP(normalizedAllowed) !== 0 &&
+      normalizedAllowed === peerIp
+    );
+  });
+  if (!peerIsTrustedProxy) {
+    return peerIp;
+  }
+
+  const rawXff = req.headers['x-forwarded-for'];
+  const combinedXff = Array.isArray(rawXff) ? rawXff.join(',') : rawXff;
+  if (!combinedXff) {
+    return peerIp;
+  }
+
+  const entries = combinedXff
+    .split(',')
+    .map((part) => normalizeIpAddress(part))
+    .filter((part) => part.length > 0);
+
+  const targetIdx = entries.length - options.trustedProxyHops;
+  if (targetIdx < 0) {
+    return peerIp;
+  }
+
+  const candidate = entries[targetIdx];
+  if (!candidate || candidate.length > 64 || net.isIP(candidate) === 0) {
+    return peerIp;
+  }
+
+  return candidate;
 }
 
 function applySecurityHeaders(res: ServerResponse, requestId: string): void {
@@ -287,17 +347,39 @@ export interface ControlPlaneServerDeps {
   readonly config: ControlPlaneConfig;
   readonly logger: Logger;
   readonly pinnedWasmHash?: HexSha256;
+  /** Dedicated authenticated API-key rate limiter (backward-compatible alias for apiKeyRateLimiter). */
   readonly rateLimiter?: ControlPlaneRateLimiter;
+  /** Dedicated authenticated API-key rate limiter (never shares buckets with IP limiters). */
+  readonly apiKeyRateLimiter?: ControlPlaneRateLimiter;
+  /** Dedicated unauthenticated & failed-auth IP rate limiter (isolated from apiKeyRateLimiter). */
+  readonly unauthRateLimiter?: ControlPlaneRateLimiter;
+  /** Dedicated shared-NAT aggregate authenticated IP ceiling limiter (isolated from apiKeyRateLimiter). */
+  readonly ipRateLimiter?: ControlPlaneRateLimiter;
   readonly nowFn?: () => number;
 }
 
 export function createControlPlaneServer(deps: ControlPlaneServerDeps): http.Server {
   const { pool, config, logger } = deps;
   const pinnedWasmHash = deps.pinnedWasmHash ?? loadDefaultPinnedWasmHash();
-  const rateLimiter =
+  // B-02: Strictly separate limiter maps so unauthenticated IP spraying can NEVER evict
+  // authenticated API-key buckets (and vice versa).
+  const apiKeyRateLimiter =
+    deps.apiKeyRateLimiter ??
     deps.rateLimiter ??
     new ControlPlaneRateLimiter({
       maxRequests: config.rateLimitMax,
+      windowMs: config.rateLimitWindowMs,
+    });
+  const unauthRateLimiter =
+    deps.unauthRateLimiter ??
+    new ControlPlaneRateLimiter({
+      maxRequests: config.unauthRateLimitMax,
+      windowMs: config.rateLimitWindowMs,
+    });
+  const ipRateLimiter =
+    deps.ipRateLimiter ??
+    new ControlPlaneRateLimiter({
+      maxRequests: config.ipRateLimitMax,
       windowMs: config.rateLimitWindowMs,
     });
   const nowFn = deps.nowFn ?? (() => Date.now());
@@ -376,31 +458,66 @@ export function createControlPlaneServer(deps: ControlPlaneServerDeps): http.Ser
         }
       }
 
-      // 2. Pre-auth IP rate limiting on all /v1/* routes (protects against credential brute force)
+      // 2. Versioned /v1/* route guard & isolated pre-auth abuse protection (B-01, B-02, B-03)
       if (!pathname.startsWith('/v1/')) {
         throw new HttpRequestError(404, 'NOT_FOUND', 'Route not found');
       }
 
-      const clientIp = resolveClientIp(req, config.trustTlsProxy);
-      const ipRate = rateLimiter.check(`ip:${clientIp}`, nowFn());
-      applyRateLimitHeaders(res, ipRate);
-      if (!ipRate.allowed) {
-        throw new HttpRequestError(429, 'RATE_LIMIT_EXCEEDED', 'Rate limit exceeded');
+      const clientIp = resolveClientIp(req, {
+        trustTlsProxy: config.trustTlsProxy,
+        trustedProxyHops: config.trustedProxyHops,
+        trustedProxyIps: config.trustedProxyIps,
+      });
+      const authHeader = getHeaderSingle(req, 'authorization');
+      const parsedBearer = parseBearerApiKey(authHeader);
+
+      if (parsedBearer === null) {
+        // Unauthenticated / malformed Authorization header: enforce isolated unauthenticated IP limit
+        // BEFORE touching PostgreSQL, without charging or starving authenticated tenants on shared NAT.
+        const unauthRate = unauthRateLimiter.check(`noauth:${clientIp}`, nowFn());
+        applyRateLimitHeaders(res, unauthRate);
+        if (!unauthRate.allowed) {
+          throw new HttpRequestError(429, 'RATE_LIMIT_EXCEEDED', 'Rate limit exceeded');
+        }
+      } else {
+        // Syntactically valid Bearer format: check failed-auth brute-force cooldown (read-only peek)
+        // before querying PostgreSQL so credential-stuffing IPs cannot amplify DB load.
+        const authFailPeek = unauthRateLimiter.peek(`authfail:${clientIp}`, nowFn());
+        if (!authFailPeek.allowed) {
+          applyRateLimitHeaders(res, authFailPeek);
+          throw new HttpRequestError(429, 'RATE_LIMIT_EXCEEDED', 'Rate limit exceeded');
+        }
       }
 
       // 3. Bearer API key authentication (constant-time HMAC-SHA256)
-      principal = await authenticateBearerRequest(
-        pool,
-        getHeaderSingle(req, 'authorization'),
-        config.apiKeyPepper,
-        nowFn(),
-      );
+      try {
+        principal = await authenticateBearerRequest(
+          pool,
+          authHeader,
+          config.apiKeyPepper,
+          nowFn(),
+        );
+      } catch (err) {
+        if (err instanceof ApiAuthError && parsedBearer !== null) {
+          const failRate = unauthRateLimiter.check(`authfail:${clientIp}`, nowFn());
+          applyRateLimitHeaders(res, failRate);
+        }
+        throw err;
+      }
 
-      // 4. Per-API-key rate limiting (isolates tenants behind shared NAT/proxy)
-      const keyRate = rateLimiter.check(`key:${principal.keyId}`, nowFn());
+      // 4. Isolated per-API-key rate limiting (checked BEFORE shared-NAT IP ceiling so an abusive
+      //    rate-limited tenant can NEVER burn shared-NAT IP capacity and starve unrelated tenants).
+      const keyRate = apiKeyRateLimiter.check(`key:${principal.keyId}`, nowFn());
       applyRateLimitHeaders(res, keyRate);
       if (!keyRate.allowed) {
         throw new HttpRequestError(429, 'RATE_LIMIT_EXCEEDED', 'API key rate limit exceeded');
+      }
+
+      // 5. Bounded shared-NAT aggregate IP ceiling (default 5x rateLimitMax, isolated map)
+      const sharedIpRate = ipRateLimiter.check(`ip:${clientIp}`, nowFn());
+      if (!sharedIpRate.allowed) {
+        applyRateLimitHeaders(res, sharedIpRate);
+        throw new HttpRequestError(429, 'RATE_LIMIT_EXCEEDED', 'Shared IP rate limit exceeded');
       }
 
       // 5. Versioned REST route dispatch

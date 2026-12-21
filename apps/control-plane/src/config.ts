@@ -1,3 +1,4 @@
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Networks } from '@stellar/stellar-sdk';
@@ -129,6 +130,49 @@ function isLoopbackHost(host: string): boolean {
   return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
 }
 
+/**
+ * Normalize an IP literal by trimming whitespace, stripping the IPv4-mapped IPv6 prefix
+ * (`::ffff:127.0.0.1` -> `127.0.0.1`), and lowercasing IPv6 hex digits.
+ * Returns empty string for empty input.
+ */
+export function normalizeIpAddress(raw: string | undefined): string {
+  if (!raw) return '';
+  let trimmed = raw.trim();
+  if (trimmed.length === 0) return '';
+  if (trimmed.toLowerCase().startsWith('::ffff:')) {
+    const v4Candidate = trimmed.slice('::ffff:'.length);
+    if (net.isIPv4(v4Candidate)) {
+      trimmed = v4Candidate;
+    }
+  }
+  if (net.isIPv6(trimmed)) {
+    trimmed = trimmed.toLowerCase();
+  }
+  return trimmed;
+}
+
+function parseTrustedProxyIpsEnv(raw: unknown): readonly string[] {
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw !== 'string') {
+    throw new TypeError(`CONTROL_PLANE_TRUSTED_PROXY_IPS must be a comma-separated IP string`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return [];
+  const ips: string[] = [];
+  for (const part of trimmed.split(',')) {
+    const normalized = normalizeIpAddress(part);
+    if (normalized.length === 0 || net.isIP(normalized) === 0) {
+      throw new RangeError(
+        `CONTROL_PLANE_TRUSTED_PROXY_IPS contains invalid IP address: "${part.trim()}"`,
+      );
+    }
+    if (!ips.includes(normalized)) {
+      ips.push(normalized);
+    }
+  }
+  return ips;
+}
+
 const ControlPlaneEnvSchema = z.object({
   DATABASE_URL: z
     .string()
@@ -141,6 +185,7 @@ const ControlPlaneEnvSchema = z.object({
   CONTROL_PLANE_HOST: z.string().trim().min(1).default('127.0.0.1'),
   CONTROL_PLANE_PORT: strictSafeIntSchema('CONTROL_PLANE_PORT', 0, 65_535),
   CONTROL_PLANE_TRUST_TLS_PROXY: z.boolean(),
+  CONTROL_PLANE_TRUSTED_PROXY_HOPS: strictSafeIntSchema('CONTROL_PLANE_TRUSTED_PROXY_HOPS', 0, 10),
   CONTROL_PLANE_NETWORK_PASSPHRASE: z
     .string()
     .trim()
@@ -165,6 +210,16 @@ const ControlPlaneEnvSchema = z.object({
     1_048_576,
   ),
   CONTROL_PLANE_RATE_LIMIT_MAX: strictSafeIntSchema('CONTROL_PLANE_RATE_LIMIT_MAX', 1, 10_000),
+  CONTROL_PLANE_IP_RATE_LIMIT_MAX: strictSafeIntSchema(
+    'CONTROL_PLANE_IP_RATE_LIMIT_MAX',
+    1,
+    100_000,
+  ),
+  CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX: strictSafeIntSchema(
+    'CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX',
+    1,
+    10_000,
+  ),
   CONTROL_PLANE_RATE_LIMIT_WINDOW_MS: strictSafeIntSchema(
     'CONTROL_PLANE_RATE_LIMIT_WINDOW_MS',
     1_000,
@@ -201,10 +256,14 @@ export interface ControlPlaneConfig {
   readonly host: string;
   readonly port: number;
   readonly trustTlsProxy: boolean;
+  readonly trustedProxyHops: number;
+  readonly trustedProxyIps: readonly string[];
   readonly networkPassphrase: string;
   readonly apiKeyPepper: string;
   readonly maxBodyBytes: number;
   readonly rateLimitMax: number;
+  readonly ipRateLimitMax: number;
+  readonly unauthRateLimitMax: number;
   readonly rateLimitWindowMs: number;
   readonly shutdownTimeoutMs: number;
   readonly maxHealthAgeSeconds: number;
@@ -223,6 +282,16 @@ export function loadControlPlaneConfig(
   assertNoSigningKeysInControlPlaneEnv(env);
 
   const trustTlsProxy = parseBooleanEnv(env['CONTROL_PLANE_TRUST_TLS_PROXY'], false);
+  const trustedProxyIps = parseTrustedProxyIpsEnv(env['CONTROL_PLANE_TRUSTED_PROXY_IPS']);
+  const defaultTrustedHops = trustTlsProxy ? 1 : 0;
+  const rateLimitMaxRaw = env['CONTROL_PLANE_RATE_LIMIT_MAX'] ?? 120;
+  const parsedRateLimitMax = parseControlPlaneSafeInt(
+    rateLimitMaxRaw,
+    'CONTROL_PLANE_RATE_LIMIT_MAX',
+    1,
+    10_000,
+  );
+  const defaultIpRateLimitMax = Math.min(100_000, parsedRateLimitMax * 5);
 
   const parsed = ControlPlaneEnvSchema.parse({
     DATABASE_URL: env['DATABASE_URL'],
@@ -230,11 +299,17 @@ export function loadControlPlaneConfig(
     CONTROL_PLANE_HOST: env['CONTROL_PLANE_HOST'] ?? '127.0.0.1',
     CONTROL_PLANE_PORT: env['CONTROL_PLANE_PORT'] ?? 3000,
     CONTROL_PLANE_TRUST_TLS_PROXY: trustTlsProxy,
+    CONTROL_PLANE_TRUSTED_PROXY_HOPS:
+      env['CONTROL_PLANE_TRUSTED_PROXY_HOPS'] ?? defaultTrustedHops,
     CONTROL_PLANE_NETWORK_PASSPHRASE:
       env['CONTROL_PLANE_NETWORK_PASSPHRASE'] ?? Networks.TESTNET,
     CONTROL_PLANE_API_KEY_PEPPER: env['CONTROL_PLANE_API_KEY_PEPPER'] ?? '',
     CONTROL_PLANE_MAX_BODY_BYTES: env['CONTROL_PLANE_MAX_BODY_BYTES'] ?? 65_536,
-    CONTROL_PLANE_RATE_LIMIT_MAX: env['CONTROL_PLANE_RATE_LIMIT_MAX'] ?? 120,
+    CONTROL_PLANE_RATE_LIMIT_MAX: parsedRateLimitMax,
+    CONTROL_PLANE_IP_RATE_LIMIT_MAX:
+      env['CONTROL_PLANE_IP_RATE_LIMIT_MAX'] ?? defaultIpRateLimitMax,
+    CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX:
+      env['CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX'] ?? parsedRateLimitMax,
     CONTROL_PLANE_RATE_LIMIT_WINDOW_MS: env['CONTROL_PLANE_RATE_LIMIT_WINDOW_MS'] ?? 60_000,
     CONTROL_PLANE_SHUTDOWN_TIMEOUT_MS: env['CONTROL_PLANE_SHUTDOWN_TIMEOUT_MS'] ?? 15_000,
     CONTROL_PLANE_MAX_HEALTH_AGE_SECONDS: env['CONTROL_PLANE_MAX_HEALTH_AGE_SECONDS'] ?? 120,
@@ -242,6 +317,32 @@ export function loadControlPlaneConfig(
     CONTROL_PLANE_MAX_INDEXER_LAG_LEDGERS: env['CONTROL_PLANE_MAX_INDEXER_LAG_LEDGERS'] ?? 10,
     LOG_LEVEL: env['LOG_LEVEL'] ?? 'info',
   });
+
+  if (parsed.CONTROL_PLANE_TRUST_TLS_PROXY && parsed.CONTROL_PLANE_TRUSTED_PROXY_HOPS < 1) {
+    throw new RangeError(
+      'CONTROL_PLANE_TRUSTED_PROXY_HOPS must be >= 1 when CONTROL_PLANE_TRUST_TLS_PROXY=true',
+    );
+  }
+  if (parsed.CONTROL_PLANE_TRUST_TLS_PROXY && trustedProxyIps.length === 0) {
+    throw new RangeError(
+      'CONTROL_PLANE_TRUSTED_PROXY_IPS must contain at least one valid IPv4 or IPv6 address when CONTROL_PLANE_TRUST_TLS_PROXY=true',
+    );
+  }
+  if (!parsed.CONTROL_PLANE_TRUST_TLS_PROXY && parsed.CONTROL_PLANE_TRUSTED_PROXY_HOPS > 0) {
+    throw new RangeError(
+      'CONTROL_PLANE_TRUSTED_PROXY_HOPS must be 0 when CONTROL_PLANE_TRUST_TLS_PROXY=false',
+    );
+  }
+  if (!parsed.CONTROL_PLANE_TRUST_TLS_PROXY && trustedProxyIps.length > 0) {
+    throw new RangeError(
+      'CONTROL_PLANE_TRUSTED_PROXY_IPS must be empty when CONTROL_PLANE_TRUST_TLS_PROXY=false',
+    );
+  }
+  if (parsed.CONTROL_PLANE_IP_RATE_LIMIT_MAX < parsed.CONTROL_PLANE_RATE_LIMIT_MAX) {
+    throw new RangeError(
+      'CONTROL_PLANE_IP_RATE_LIMIT_MAX must be >= CONTROL_PLANE_RATE_LIMIT_MAX to prevent shared-NAT starvation',
+    );
+  }
 
   if (
     parsed.CONTROL_PLANE_DEPLOYMENT_MODE === 'hosted' &&
@@ -259,10 +360,14 @@ export function loadControlPlaneConfig(
     host: parsed.CONTROL_PLANE_HOST,
     port: parsed.CONTROL_PLANE_PORT,
     trustTlsProxy: parsed.CONTROL_PLANE_TRUST_TLS_PROXY,
+    trustedProxyHops: parsed.CONTROL_PLANE_TRUSTED_PROXY_HOPS,
+    trustedProxyIps,
     networkPassphrase: parsed.CONTROL_PLANE_NETWORK_PASSPHRASE,
     apiKeyPepper: parsed.CONTROL_PLANE_API_KEY_PEPPER,
     maxBodyBytes: parsed.CONTROL_PLANE_MAX_BODY_BYTES,
     rateLimitMax: parsed.CONTROL_PLANE_RATE_LIMIT_MAX,
+    ipRateLimitMax: parsed.CONTROL_PLANE_IP_RATE_LIMIT_MAX,
+    unauthRateLimitMax: parsed.CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX,
     rateLimitWindowMs: parsed.CONTROL_PLANE_RATE_LIMIT_WINDOW_MS,
     shutdownTimeoutMs: parsed.CONTROL_PLANE_SHUTDOWN_TIMEOUT_MS,
     maxHealthAgeSeconds: parsed.CONTROL_PLANE_MAX_HEALTH_AGE_SECONDS,

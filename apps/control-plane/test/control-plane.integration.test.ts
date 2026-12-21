@@ -23,6 +23,7 @@ import {
 } from '../../../packages/db/src/index.js';
 import {
   type ControlPlaneConfig,
+  ControlPlaneRateLimiter,
   type ControlPlaneServiceHandle,
   generateApiKey,
   loadDefaultPinnedWasmHash,
@@ -177,7 +178,14 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
     await adminPool.end();
   });
 
-  async function createServerFixture(overrides: Partial<ControlPlaneConfig> = {}) {
+  async function createServerFixture(
+    overrides: Partial<ControlPlaneConfig> = {},
+    limiters: {
+      apiKeyRateLimiter?: ControlPlaneRateLimiter;
+      unauthRateLimiter?: ControlPlaneRateLimiter;
+      ipRateLimiter?: ControlPlaneRateLimiter;
+    } = {},
+  ) {
     const env = loadDbEnv();
     const schemaName = `test_api_${crypto.randomBytes(6).toString('hex')}`;
     await adminPool.query(`CREATE SCHEMA ${schemaName}`);
@@ -195,16 +203,22 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
     });
     const logger = pino({ level: 'info' }, logStream);
 
+    const trustTlsProxy = overrides.trustTlsProxy ?? false;
+    const rateLimitMax = overrides.rateLimitMax ?? 200;
     const config: ControlPlaneConfig = {
       databaseUrl: schemaUrl,
       deploymentMode: 'hosted',
       host: '127.0.0.1',
       port: 0,
-      trustTlsProxy: false,
+      trustTlsProxy,
+      trustedProxyHops: overrides.trustedProxyHops ?? (trustTlsProxy ? 1 : 0),
+      trustedProxyIps: overrides.trustedProxyIps ?? [],
       networkPassphrase: Networks.TESTNET,
       apiKeyPepper: TEST_PEPPER,
       maxBodyBytes: 4_096,
-      rateLimitMax: 200,
+      rateLimitMax,
+      ipRateLimitMax: overrides.ipRateLimitMax ?? Math.min(100_000, rateLimitMax * 5),
+      unauthRateLimitMax: overrides.unauthRateLimitMax ?? rateLimitMax,
       rateLimitWindowMs: 60_000,
       shutdownTimeoutMs: 5_000,
       maxHealthAgeSeconds: 120,
@@ -220,6 +234,9 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
       logger,
       pinnedWasmHash: PINNED_WASM_HASH,
       registerSignalHandlers: false,
+      ...(limiters.apiKeyRateLimiter ? { apiKeyRateLimiter: limiters.apiKeyRateLimiter } : {}),
+      ...(limiters.unauthRateLimiter ? { unauthRateLimiter: limiters.unauthRateLimiter } : {}),
+      ...(limiters.ipRateLimiter ? { ipRateLimiter: limiters.ipRateLimiter } : {}),
     });
 
     const cleanup = async () => {
@@ -820,6 +837,283 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
       await assert.rejects(() => fetch(`${fx.handle.baseUrl}/health/live`));
     } finally {
       await fx.cleanup();
+    }
+  });
+
+  it('B-01: resists X-Forwarded-For spoofing, malformed headers, and untrusted proxy peers', async () => {
+    const fx = await createServerFixture({
+      trustTlsProxy: true,
+      trustedProxyHops: 1,
+      trustedProxyIps: ['127.0.0.1'],
+      rateLimitMax: 20,
+      unauthRateLimitMax: 3,
+      ipRateLimitMax: 100,
+    });
+    try {
+      // Attacker rotates spoofed leftmost IP while trusted proxy appends real client 203.0.113.42
+      for (let i = 1; i <= 3; i += 1) {
+        const res = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          headers: { 'x-forwarded-for': `198.18.0.${i}, 203.0.113.42` },
+        });
+        assert.equal(res.status, 401);
+      }
+      // 4th attempt MUST be rate-limited despite rotating spoofed leftmost IP
+      const blocked = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        headers: { 'x-forwarded-for': '198.18.0.99, 203.0.113.42' },
+      });
+      assert.equal(blocked.status, 429);
+      assert.ok(blocked.headers.get('retry-after') !== null);
+
+      // Unrelated client behind the same trusted proxy is NOT affected
+      const otherClient = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        headers: { 'x-forwarded-for': '203.0.113.99' },
+      });
+      assert.equal(otherClient.status, 401);
+
+      // Malformed non-IP XFF falls back fail-closed to peer IP (127.0.0.1)
+      for (let i = 1; i <= 3; i += 1) {
+        const res = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          headers: { 'x-forwarded-for': `evil-spoof-${i}` },
+        });
+        assert.equal(res.status, 401);
+      }
+      const blockedMalformed = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        headers: { 'x-forwarded-for': 'evil-spoof-999' },
+      });
+      assert.equal(blockedMalformed.status, 429);
+    } finally {
+      await fx.cleanup();
+    }
+
+    // Untrusted direct peer (127.0.0.1 NOT in trustedProxyIps) must ignore XFF completely
+    const fxUntrusted = await createServerFixture({
+      trustTlsProxy: true,
+      trustedProxyHops: 1,
+      trustedProxyIps: ['10.0.0.99'],
+      rateLimitMax: 20,
+      unauthRateLimitMax: 3,
+      ipRateLimitMax: 100,
+    });
+    try {
+      for (let i = 1; i <= 3; i += 1) {
+        const res = await apiFetch(fxUntrusted.handle.baseUrl, '/v1/customers', {
+          headers: { 'x-forwarded-for': `203.0.113.${i}` },
+        });
+        assert.equal(res.status, 401);
+      }
+      // Rotating XFF cannot bypass because 127.0.0.1 is untrusted and maps to peer IP
+      const blocked = await apiFetch(fxUntrusted.handle.baseUrl, '/v1/customers', {
+        headers: { 'x-forwarded-for': '203.0.113.250' },
+      });
+      assert.equal(blocked.status, 429);
+    } finally {
+      await fxUntrusted.cleanup();
+    }
+
+    // Empty allowlist at runtime MUST also fail closed to direct peer IP (never accept XFF)
+    const fxEmptyAllowlist = await createServerFixture({
+      trustTlsProxy: true,
+      trustedProxyHops: 1,
+      trustedProxyIps: [],
+      rateLimitMax: 20,
+      unauthRateLimitMax: 3,
+      ipRateLimitMax: 100,
+    });
+    try {
+      for (let i = 1; i <= 3; i += 1) {
+        const res = await apiFetch(fxEmptyAllowlist.handle.baseUrl, '/v1/customers', {
+          headers: { 'x-forwarded-for': `203.0.113.${i}` },
+        });
+        assert.equal(res.status, 401);
+      }
+      const blocked = await apiFetch(fxEmptyAllowlist.handle.baseUrl, '/v1/customers', {
+        headers: { 'x-forwarded-for': '203.0.113.251' },
+      });
+      assert.equal(blocked.status, 429);
+    } finally {
+      await fxEmptyAllowlist.cleanup();
+    }
+  });
+
+  it('B-02: isolates rate-limiter buckets so unauthenticated IP floods cannot evict API-key buckets', async () => {
+    const apiKeyRateLimiter = new ControlPlaneRateLimiter({
+      maxRequests: 2,
+      windowMs: 60_000,
+      maxBuckets: 10,
+    });
+    const unauthRateLimiter = new ControlPlaneRateLimiter({
+      maxRequests: 5,
+      windowMs: 60_000,
+      maxBuckets: 8,
+    });
+    const ipRateLimiter = new ControlPlaneRateLimiter({
+      maxRequests: 50,
+      windowMs: 60_000,
+      maxBuckets: 10,
+    });
+
+    const fx = await createServerFixture(
+      {
+        trustTlsProxy: true,
+        trustedProxyHops: 1,
+        trustedProxyIps: ['127.0.0.1'],
+        rateLimitMax: 2,
+        unauthRateLimitMax: 5,
+        ipRateLimitMax: 50,
+      },
+      { apiKeyRateLimiter, unauthRateLimiter, ipRateLimiter },
+    );
+    try {
+      const tenantA = await createTenant(fx.pool, { slug: 'b02-tenant-a', name: 'B02 Tenant A' });
+      const keyA = generateApiKey(TEST_PEPPER);
+      const keyARec = await insertApiKeyRecord(fx.pool, {
+        tenantId: tenantA.tenantId,
+        keyPrefix: keyA.keyPrefix,
+        keyHash: keyA.keyHash,
+        role: 'reader',
+      });
+
+      // Exhaust Tenant A's API key bucket (2 allowed -> 3rd returns 429)
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          apiKey: keyA.plaintextKey,
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          apiKey: keyA.plaintextKey,
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        })).status,
+        200,
+      );
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          apiKey: keyA.plaintextKey,
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        })).status,
+        429,
+      );
+      assert.equal(apiKeyRateLimiter.hasBucket(`key:${keyARec.keyId}`), true);
+
+      // Spray 20 distinct unauthenticated IPs (> unauthRateLimiter maxBuckets=8)
+      for (let i = 1; i <= 20; i += 1) {
+        const res = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+          headers: { 'x-forwarded-for': `198.51.100.${i}` },
+        });
+        assert.equal(res.status, 401);
+      }
+      assert.ok(unauthRateLimiter.bucketCount <= 8, 'unauthRateLimiter must stay memory-bounded');
+
+      // Authenticated API-key bucket MUST survive untouched and remain rate-limited (429)
+      assert.equal(apiKeyRateLimiter.hasBucket(`key:${keyARec.keyId}`), true);
+      assert.equal(apiKeyRateLimiter.bucketCount, 1);
+      const stillLimited = await apiFetch(fx.handle.baseUrl, '/v1/customers', {
+        apiKey: keyA.plaintextKey,
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+      });
+      assert.equal(stillLimited.status, 429);
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('B-03: prevents unauthenticated floods and noisy tenants from starving unrelated tenants on shared NAT while bounding abuse', async () => {
+    const fx = await createServerFixture({
+      trustTlsProxy: false,
+      rateLimitMax: 3,
+      ipRateLimitMax: 9,
+      unauthRateLimitMax: 3,
+    });
+    try {
+      const makeTenantKey = async (slug: string) => {
+        const t = await createTenant(fx.pool, { slug, name: slug });
+        const k = generateApiKey(TEST_PEPPER);
+        await insertApiKeyRecord(fx.pool, {
+          tenantId: t.tenantId,
+          keyPrefix: k.keyPrefix,
+          keyHash: k.keyHash,
+          role: 'reader',
+        });
+        return k.plaintextKey;
+      };
+
+      const keyA = await makeTenantKey('b03-tenant-a');
+      const keyB = await makeTenantKey('b03-tenant-b');
+      const keyC = await makeTenantKey('b03-tenant-c');
+      const keyD = await makeTenantKey('b03-tenant-d');
+
+      // 1. Exhaust unauthenticated missing-header limit from shared IP (127.0.0.1)
+      for (let i = 0; i < 3; i += 1) {
+        assert.equal((await apiFetch(fx.handle.baseUrl, '/v1/customers')).status, 401);
+      }
+      assert.equal((await apiFetch(fx.handle.baseUrl, '/v1/customers')).status, 429);
+
+      // Authenticated Tenant B on the EXACT same IP MUST still succeed (no starvation!)
+      assert.equal(
+        (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: keyB })).status,
+        200,
+      );
+
+      // 2. Noisy Tenant A exhausts its key limit (3) and hammers 10 extra rejected requests
+      for (let i = 0; i < 3; i += 1) {
+        assert.equal(
+          (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: keyA })).status,
+          200,
+        );
+      }
+      for (let i = 0; i < 10; i += 1) {
+        const rej = await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: keyA });
+        assert.equal(rej.status, 429);
+      }
+
+      // Tenant B (2 remaining) and Tenant C (3 remaining) on the same shared NAT MUST still succeed
+      for (let i = 0; i < 2; i += 1) {
+        assert.equal(
+          (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: keyB })).status,
+          200,
+        );
+      }
+      for (let i = 0; i < 3; i += 1) {
+        assert.equal(
+          (await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: keyC })).status,
+          200,
+        );
+      }
+
+      // 3. Aggregate shared-NAT ceiling (ipRateLimitMax=9) now reached (A:3 + B:3 + C:3 = 9);
+      //    Tenant D's call from the same shared IP is bounded with 429 to protect against abuse
+      const sharedCeiling = await apiFetch(fx.handle.baseUrl, '/v1/customers', { apiKey: keyD });
+      assert.equal(sharedCeiling.status, 429);
+      assert.equal(
+        (sharedCeiling.body['error'] as Record<string, string>)['message'],
+        'Shared IP rate limit exceeded',
+      );
+    } finally {
+      await fx.cleanup();
+    }
+
+    // 4. Credential-stuffing (syntactically valid fake Bearer tokens) triggers 429 cooldown
+    const fxAuthFail = await createServerFixture({
+      trustTlsProxy: false,
+      rateLimitMax: 20,
+      ipRateLimitMax: 100,
+      unauthRateLimitMax: 3,
+    });
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        const res = await apiFetch(fxAuthFail.handle.baseUrl, '/v1/customers', {
+          apiKey: `wflow_k_deadbeef000${i}_invalidinvalidinvalidinvalidinvalid`,
+        });
+        assert.equal(res.status, 401);
+      }
+      const throttled = await apiFetch(fxAuthFail.handle.baseUrl, '/v1/customers', {
+        apiKey: 'wflow_k_deadbeef0009_invalidinvalidinvalidinvalidinvalid',
+      });
+      assert.equal(throttled.status, 429);
+    } finally {
+      await fxAuthFail.cleanup();
     }
   });
 });

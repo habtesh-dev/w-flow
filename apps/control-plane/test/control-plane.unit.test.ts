@@ -10,14 +10,17 @@ import {
 import {
   ApiForbiddenError,
   type AuthenticatedPrincipal,
+  type ClientIpTrustOptions,
   ControlPlaneRateLimiter,
   ForbiddenControlPlaneEnvError,
   assertNoSigningKeysInControlPlaneEnv,
   deriveApiKeyHash,
   generateApiKey,
   loadControlPlaneConfig,
+  normalizeIpAddress,
   parseBearerApiKey,
   requireScope,
+  resolveClientIp,
   verifyApiKeyHashConstantTime,
 } from '../src/index.js';
 
@@ -38,6 +41,11 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
       assert.equal(cfg.networkPassphrase, Networks.TESTNET);
       assert.equal(cfg.maxBodyBytes, 65_536);
       assert.equal(cfg.rateLimitMax, 120);
+      assert.equal(cfg.ipRateLimitMax, 600);
+      assert.equal(cfg.unauthRateLimitMax, 120);
+      assert.equal(cfg.trustTlsProxy, false);
+      assert.equal(cfg.trustedProxyHops, 0);
+      assert.deepEqual(cfg.trustedProxyIps, []);
       assert.equal(cfg.maxIndexerLagLedgers, 10n);
     });
 
@@ -87,7 +95,7 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
       );
     });
 
-    it('requires CONTROL_PLANE_TRUST_TLS_PROXY=true when binding non-loopback in hosted mode', () => {
+    it('requires CONTROL_PLANE_TRUST_TLS_PROXY=true and CONTROL_PLANE_TRUSTED_PROXY_IPS when binding non-loopback in hosted mode', () => {
       assert.throws(() =>
         loadControlPlaneConfig(
           {
@@ -100,17 +108,231 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
         ),
       );
 
+      // Hosted non-loopback with trustTlsProxy=true but missing allowlist MUST fail closed
+      assert.throws(() =>
+        loadControlPlaneConfig(
+          {
+            ...BASE_ENV,
+            CONTROL_PLANE_DEPLOYMENT_MODE: 'hosted',
+            CONTROL_PLANE_HOST: '0.0.0.0',
+            CONTROL_PLANE_TRUST_TLS_PROXY: 'true',
+          },
+          { loadDotEnv: false },
+        ),
+      );
+
       const hostedCfg = loadControlPlaneConfig(
         {
           ...BASE_ENV,
           CONTROL_PLANE_DEPLOYMENT_MODE: 'hosted',
           CONTROL_PLANE_HOST: '0.0.0.0',
           CONTROL_PLANE_TRUST_TLS_PROXY: 'true',
+          CONTROL_PLANE_TRUSTED_PROXY_IPS: '10.0.0.5',
         },
         { loadDotEnv: false },
       );
       assert.equal(hostedCfg.deploymentMode, 'hosted');
       assert.equal(hostedCfg.trustTlsProxy, true);
+      assert.equal(hostedCfg.trustedProxyHops, 1);
+      assert.deepEqual(hostedCfg.trustedProxyIps, ['10.0.0.5']);
+    });
+
+    it('validates trusted proxy hops, mandatory proxy IP allowlist, and isolated rate-limit ceilings (Phase 4B.2)', () => {
+      // Custom multi-hop proxy + IPv4/IPv6/IPv4-mapped allowlist
+      const cfg = loadControlPlaneConfig(
+        {
+          ...BASE_ENV,
+          CONTROL_PLANE_TRUST_TLS_PROXY: 'true',
+          CONTROL_PLANE_TRUSTED_PROXY_HOPS: '2',
+          CONTROL_PLANE_TRUSTED_PROXY_IPS: '::ffff:10.0.0.5, 2001:DB8::1 , 127.0.0.1',
+          CONTROL_PLANE_RATE_LIMIT_MAX: '50',
+          CONTROL_PLANE_IP_RATE_LIMIT_MAX: '300',
+          CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX: '25',
+        },
+        { loadDotEnv: false },
+      );
+      assert.equal(cfg.trustedProxyHops, 2);
+      assert.deepEqual(cfg.trustedProxyIps, ['10.0.0.5', '2001:db8::1', '127.0.0.1']);
+      assert.equal(cfg.rateLimitMax, 50);
+      assert.equal(cfg.ipRateLimitMax, 300);
+      assert.equal(cfg.unauthRateLimitMax, 25);
+
+      // Fail-closed when proxy trust is enabled without a non-empty allowlist
+      for (const missingAllowlist of [undefined, '', '   ']) {
+        assert.throws(() =>
+          loadControlPlaneConfig(
+            {
+              ...BASE_ENV,
+              CONTROL_PLANE_TRUST_TLS_PROXY: 'true',
+              ...(missingAllowlist !== undefined
+                ? { CONTROL_PLANE_TRUSTED_PROXY_IPS: missingAllowlist }
+                : {}),
+            },
+            { loadDotEnv: false },
+          ),
+        );
+      }
+
+      // Fail-closed when proxy trust is disabled but a proxy IP allowlist is configured
+      assert.throws(() =>
+        loadControlPlaneConfig(
+          {
+            ...BASE_ENV,
+            CONTROL_PLANE_TRUST_TLS_PROXY: 'false',
+            CONTROL_PLANE_TRUSTED_PROXY_IPS: '127.0.0.1',
+          },
+          { loadDotEnv: false },
+        ),
+      );
+
+      // Fail-closed on contradictory hop configurations
+      assert.throws(() =>
+        loadControlPlaneConfig(
+          {
+            ...BASE_ENV,
+            CONTROL_PLANE_TRUST_TLS_PROXY: 'true',
+            CONTROL_PLANE_TRUSTED_PROXY_HOPS: '0',
+            CONTROL_PLANE_TRUSTED_PROXY_IPS: '10.0.0.5',
+          },
+          { loadDotEnv: false },
+        ),
+      );
+      assert.throws(() =>
+        loadControlPlaneConfig(
+          {
+            ...BASE_ENV,
+            CONTROL_PLANE_TRUST_TLS_PROXY: 'false',
+            CONTROL_PLANE_TRUSTED_PROXY_HOPS: '1',
+          },
+          { loadDotEnv: false },
+        ),
+      );
+
+      // Fail-closed on invalid proxy allowlist entries (CIDR, hostname, garbage)
+      for (const badList of ['not-an-ip', '10.0.0.0/24', '127.0.0.1,999.999.999.999']) {
+        assert.throws(() =>
+          loadControlPlaneConfig(
+            {
+              ...BASE_ENV,
+              CONTROL_PLANE_TRUST_TLS_PROXY: 'true',
+              CONTROL_PLANE_TRUSTED_PROXY_IPS: badList,
+            },
+            { loadDotEnv: false },
+          ),
+        );
+      }
+
+      // Fail-closed when shared-NAT IP ceiling is below per-key ceiling
+      assert.throws(() =>
+        loadControlPlaneConfig(
+          {
+            ...BASE_ENV,
+            CONTROL_PLANE_RATE_LIMIT_MAX: '100',
+            CONTROL_PLANE_IP_RATE_LIMIT_MAX: '50',
+          },
+          { loadDotEnv: false },
+        ),
+      );
+    });
+  });
+
+  describe('trusted proxy client IP resolution (Phase 4B.2 B-01)', () => {
+    const fakeReq = (remoteAddress: string | undefined, xff?: string | string[]) => ({
+      headers: xff === undefined ? {} : { 'x-forwarded-for': xff },
+      socket: { remoteAddress } as never,
+    });
+
+    it('normalizes IPv4-mapped IPv6 and IPv6 casing and ignores X-Forwarded-For when trustTlsProxy=false', () => {
+      assert.equal(normalizeIpAddress('::ffff:127.0.0.1'), '127.0.0.1');
+      assert.equal(normalizeIpAddress('::FFFF:10.0.0.5'), '10.0.0.5');
+      assert.equal(normalizeIpAddress('  2001:DB8::A  '), '2001:db8::a');
+
+      const opts: ClientIpTrustOptions = {
+        trustTlsProxy: false,
+        trustedProxyHops: 0,
+        trustedProxyIps: [],
+      };
+      assert.equal(
+        resolveClientIp(fakeReq('::ffff:127.0.0.1', '1.2.3.4, 203.0.113.9'), opts),
+        '127.0.0.1',
+      );
+    });
+
+    it('fails closed to direct peer IP when trustTlsProxy=true but trustedProxyIps is empty', () => {
+      const emptyAllowlist: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 1,
+        trustedProxyIps: [],
+      };
+      assert.equal(
+        resolveClientIp(fakeReq('::ffff:198.51.100.77', '203.0.113.9'), emptyAllowlist),
+        '198.51.100.77',
+      );
+    });
+
+    it('uses right-indexed hop math for listed proxies to defeat leftmost X-Forwarded-For spoofing', () => {
+      const singleHop: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 1,
+        trustedProxyIps: ['::ffff:10.0.0.2'],
+      };
+      // Attacker supplies "1.2.3.4", listed reverse proxy 10.0.0.2 appends real client "203.0.113.9"
+      assert.equal(
+        resolveClientIp(fakeReq('10.0.0.2', '1.2.3.4, 203.0.113.9'), singleHop),
+        '203.0.113.9',
+      );
+      // Duplicate X-Forwarded-For headers joined in order before right-indexing
+      assert.equal(
+        resolveClientIp(fakeReq('::ffff:10.0.0.2', ['1.2.3.4', '::ffff:203.0.113.9']), singleHop),
+        '203.0.113.9',
+      );
+
+      // Two trusted proxy hops (e.g., CDN -> ALB -> app) with IPv6 peer normalization
+      const twoHops: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 2,
+        trustedProxyIps: ['2001:DB8::3'],
+      };
+      assert.equal(
+        resolveClientIp(fakeReq('2001:db8::3', '1.1.1.1, 2001:DB8::9, 10.0.0.2'), twoHops),
+        '2001:db8::9',
+      );
+    });
+
+    it('enforces trustedProxyIps direct-peer allowlist and fails closed on malformed chains', () => {
+      const restricted: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 1,
+        trustedProxyIps: ['10.0.0.5'],
+      };
+      // Direct peer is NOT in trustedProxyIps -> ignore spoofed XFF completely
+      assert.equal(
+        resolveClientIp(fakeReq('198.51.100.99', '203.0.113.9'), restricted),
+        '198.51.100.99',
+      );
+      // Direct peer IS in trustedProxyIps (even in IPv4-mapped IPv6 form) -> honor right-indexed hop
+      assert.equal(
+        resolveClientIp(fakeReq('::ffff:10.0.0.5', '1.2.3.4, 203.0.113.9'), restricted),
+        '203.0.113.9',
+      );
+
+      // Malformed / non-IP / short chains fail closed back to normalized peer IP
+      for (const badXff of [
+        '',
+        'not-an-ip',
+        '203.0.113.9:8080',
+        '1.2.3.4, <script>',
+      ]) {
+        assert.equal(resolveClientIp(fakeReq('::ffff:10.0.0.5', badXff), restricted), '10.0.0.5');
+      }
+      assert.equal(
+        resolveClientIp(fakeReq('10.0.0.5', '203.0.113.9'), {
+          trustTlsProxy: true,
+          trustedProxyHops: 2,
+          trustedProxyIps: ['10.0.0.5'],
+        }),
+        '10.0.0.5',
+      );
     });
   });
 
@@ -213,6 +435,34 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
       for (let i = 0; i < 20; i += 1) {
         assert.equal(limiter.check(`spray-${i}`, 20_000).allowed, true);
       }
+      assert.ok(limiter.bucketCount <= 3);
+    });
+
+    it('supports read-only peek() without allocating buckets or incrementing counts (Phase 4B.2)', () => {
+      const limiter = new ControlPlaneRateLimiter({
+        maxRequests: 2,
+        windowMs: 10_000,
+        maxBuckets: 4,
+      });
+
+      const p0 = limiter.peek('ip:203.0.113.1', 1_000);
+      assert.equal(p0.allowed, true);
+      assert.equal(p0.remaining, 2);
+      assert.equal(limiter.bucketCount, 0);
+      assert.equal(limiter.hasBucket('ip:203.0.113.1'), false);
+
+      assert.equal(limiter.check('ip:203.0.113.1', 1_000).allowed, true);
+      assert.equal(limiter.peek('ip:203.0.113.1', 2_000).allowed, true);
+      assert.equal(limiter.peek('ip:203.0.113.1', 2_000).remaining, 1);
+
+      assert.equal(limiter.check('ip:203.0.113.1', 3_000).allowed, true);
+      const exhaustedPeek = limiter.peek('ip:203.0.113.1', 4_000);
+      assert.equal(exhaustedPeek.allowed, false);
+      assert.equal(exhaustedPeek.remaining, 0);
+      assert.ok(exhaustedPeek.retryAfterSeconds >= 1);
+
+      // Once window elapses, peek reports allowed without mutating
+      assert.equal(limiter.peek('ip:203.0.113.1', 11_001).allowed, true);
     });
 
     it('rejects malformed keyset pagination cursors', () => {

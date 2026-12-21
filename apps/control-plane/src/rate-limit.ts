@@ -38,6 +38,52 @@ export class ControlPlaneRateLimiter {
     this.maxBuckets = options.maxBuckets ?? 10_000;
   }
 
+  get bucketCount(): number {
+    return this.buckets.size;
+  }
+
+  hasBucket(bucketKey: string): boolean {
+    return this.buckets.has(bucketKey);
+  }
+
+  /**
+   * Read-only quota check that NEVER increments counts and NEVER allocates a new bucket.
+   * Used to enforce cooldown on already-exhausted buckets without allowing bucket spraying.
+   */
+  peek(bucketKey: string, nowMs: number = Date.now()): RateLimitResult {
+    const existing = this.buckets.get(bucketKey);
+    if (!existing || nowMs - existing.windowStartMs >= this.windowMs) {
+      return {
+        allowed: true,
+        limit: this.maxRequests,
+        remaining: this.maxRequests,
+        resetAtEpochSeconds: Math.ceil((nowMs + this.windowMs) / 1_000),
+        retryAfterSeconds: 0,
+      };
+    }
+
+    const resetAtMs = existing.windowStartMs + this.windowMs;
+    const resetAtEpochSeconds = Math.ceil(resetAtMs / 1_000);
+    if (existing.count >= this.maxRequests) {
+      const retryAfterSeconds = Math.max(1, Math.ceil((resetAtMs - nowMs) / 1_000));
+      return {
+        allowed: false,
+        limit: this.maxRequests,
+        remaining: 0,
+        resetAtEpochSeconds,
+        retryAfterSeconds,
+      };
+    }
+
+    return {
+      allowed: true,
+      limit: this.maxRequests,
+      remaining: Math.max(0, this.maxRequests - existing.count),
+      resetAtEpochSeconds,
+      retryAfterSeconds: 0,
+    };
+  }
+
   check(bucketKey: string, nowMs: number = Date.now()): RateLimitResult {
     this.pruneIfNeeded(nowMs);
 

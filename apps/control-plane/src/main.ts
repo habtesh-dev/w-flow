@@ -43,6 +43,9 @@ export interface StartControlPlaneServiceOptions {
   readonly logger?: Logger;
   readonly pinnedWasmHash?: HexSha256;
   readonly rateLimiter?: ControlPlaneRateLimiter;
+  readonly apiKeyRateLimiter?: ControlPlaneRateLimiter;
+  readonly unauthRateLimiter?: ControlPlaneRateLimiter;
+  readonly ipRateLimiter?: ControlPlaneRateLimiter;
   readonly nowFn?: () => number;
   readonly skipMigrationCheck?: boolean;
   readonly registerSignalHandlers?: boolean;
@@ -137,6 +140,9 @@ export async function startControlPlaneService(
     logger,
     ...(options.pinnedWasmHash ? { pinnedWasmHash: options.pinnedWasmHash } : {}),
     ...(options.rateLimiter ? { rateLimiter: options.rateLimiter } : {}),
+    ...(options.apiKeyRateLimiter ? { apiKeyRateLimiter: options.apiKeyRateLimiter } : {}),
+    ...(options.unauthRateLimiter ? { unauthRateLimiter: options.unauthRateLimiter } : {}),
+    ...(options.ipRateLimiter ? { ipRateLimiter: options.ipRateLimiter } : {}),
     ...(options.nowFn ? { nowFn: options.nowFn } : {}),
   });
   server.headersTimeout = 15_000;
