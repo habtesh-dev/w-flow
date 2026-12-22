@@ -31,6 +31,20 @@ Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKe
 
 ## Architecture
 
+```mermaid
+flowchart LR
+  Wallet["CAP-84 Wallet / Payment Interface"] -- "SAC transfer (to_muxed_id, Memo.none)" --> Vault["WFlowVault v1 (Soroban)"]
+  Bare["Bare C-Address Sender"] -. "Unattributed transfer (quarantined)" .-> Vault
+  Vault -- "Stellar RPC events" --> Indexer["apps/indexer (Read-only, zero keys)"]
+  Indexer -- "Atomic ingestion and quarantine" --> DB[("PostgreSQL 16.16 (0001-0006)")]
+  DB -- "Eligible deposits and locks" --> Settler["apps/settler (Sweeper-only VaultSigner)"]
+  Settler -- "WFlowVault::sweep" --> Vault
+  Vault -- "Authorized sweep" --> Treasury["Allowlisted Treasury"]
+  Keeper["apps/keeper (Read-only, zero keys)"] -- "Multi-RPC Wasm/role/balance check" --> Vault
+  Keeper -- "Reconciliation and fail-closed halt" --> DB
+  API["apps/control-plane (Tenant REST, zero keys)"] -- "CAP-84 W-address and read queries" --> DB
+```
+
 | Component | Responsibility | Signing Keys |
 |---|---|---|
 | `contracts/wflow-vault` | Immutable Rust/Soroban `WFlowVault` v1 contract | On-chain auth enforcement |
@@ -117,30 +131,10 @@ Copy `.env.example` to `.env` (gitignored). Never commit real secrets or private
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-2. **Bootstrap the initial API key (one-time):** `POST /v1/api-keys/rotate` requires an existing authenticated `operator` key, so the first key cannot be created through HTTP. After running `npm run db:migrate` (which seeds the default self-hosted tenant `00000000-0000-4000-8000-000000000001`), mint and persist an initial `operator` key once using the existing `apps/control-plane` and `packages/db` exports:
+2. **Bootstrap the initial API key (one-time):** `POST /v1/api-keys/rotate` requires an existing authenticated `operator` key, so the first key cannot be created through HTTP. After running `npm run db:migrate` (which seeds the default self-hosted tenant `00000000-0000-4000-8000-000000000001`), mint and persist an initial `operator` key once using the single-line command below. Tested with Windows PowerShell 5.1, Git Bash, GNU Bash POSIX mode, and POSIX sh. Linux and macOS environments have not been independently verified.
 
 ```bash
-npx tsx -e "
-import { generateApiKey, loadControlPlaneConfig } from './apps/control-plane/src/index.ts';
-import { createDbPool, DEFAULT_SELF_HOSTED_TENANT_ID, insertApiKeyRecord } from './packages/db/src/index.ts';
-(async () => {
-  const cfg = loadControlPlaneConfig();
-  const pool = createDbPool(cfg.databaseUrl);
-  try {
-    const key = generateApiKey(cfg.apiKeyPepper);
-    const saved = await insertApiKeyRecord(pool, {
-      tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
-      keyPrefix: key.keyPrefix,
-      keyHash: key.keyHash,
-      role: 'operator',
-      label: 'initial-operator',
-    });
-    console.log({ keyId: saved.keyId, keyPrefix: saved.keyPrefix, apiKey: key.plaintextKey });
-  } finally {
-    await pool.end();
-  }
-})();
-"
+npx tsx -e "import { generateApiKey, loadControlPlaneConfig } from './apps/control-plane/src/index.ts'; import { createDbPool, DEFAULT_SELF_HOSTED_TENANT_ID, insertApiKeyRecord } from './packages/db/src/index.ts'; (async () => { const cfg = loadControlPlaneConfig(); const pool = createDbPool(cfg.databaseUrl); try { const key = generateApiKey(cfg.apiKeyPepper); const saved = await insertApiKeyRecord(pool, { tenantId: DEFAULT_SELF_HOSTED_TENANT_ID, keyPrefix: key.keyPrefix, keyHash: key.keyHash, role: 'operator', label: 'initial-operator' }); console.log({ keyId: saved.keyId, keyPrefix: saved.keyPrefix, apiKey: key.plaintextKey }); } finally { await pool.end(); } })();"
 ```
 
 Save the printed `apiKey` value securely—PostgreSQL persists only `key_prefix` and the peppered HMAC-SHA256 `key_hash`, so the plaintext key cannot be retrieved again. Subsequent keys can be rotated or revoked over `/v1/api-keys/rotate` and `/v1/api-keys/{id}/revoke`. (Running `npm run test:api:integration` verifies API behavior in ephemeral test schemas and does not provision a reusable key.)
@@ -155,6 +149,7 @@ npm run api:start
 - **Rate Limiting & Shared-NAT Cooldown Scope:** `ControlPlaneRateLimiter` and `InFlightAuthLimiter` enforce bounded per-process in-memory limits and do not share state across multiple replicas (multi-replica deployments must enforce global limits at an upstream gateway or shared store). Failed authentication attempts with syntactically valid `wflow_k_...` tokens trigger a bounded per-IP cooldown (`CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX` per window, default `60s`) to prevent PostgreSQL lookup amplification; missing-header traffic and valid authenticated tenants are isolated in separate maps so they cannot trigger it.
 - **OpenAPI Specification:** [`apps/control-plane/openapi.yaml`](apps/control-plane/openapi.yaml).
 - **Numeric Precision:** All `u64` (`muxedId`, `expectedNonce`, `ledger`) and `i128` (`amountStroops`) values are returned as canonical base-10 decimal strings.
+- **Vault Prerequisite for Customer Provisioning:** After `npm run db:migrate`, initial API-key bootstrap, and `npm run api:start`, `GET /health/ready` (which verifies PostgreSQL connectivity and applied migrations `0001`–`0006`, not on-chain vault health), `GET /v1/deposits`, and `GET /v1/settlements` work immediately. `POST /v1/customers` requires an active, health-verified `WFlowVault` registered for the tenant (healthy indexer streams and fresh Keeper health/Wasm verification); against an empty `vaults` registry it returns `HTTP 404` (`NOT_FOUND`). Run `npm run test:api:integration` to verify Control-Plane customer provisioning and Tier 2 issuance safety-gate behavior, and run `npm run demo:testnet` for the live Stellar Testnet deposit, quarantine, settlement, and restart-recovery workflow.
 
 Example API requests (replace `<YOUR_API_KEY>` with a provisioned tenant Bearer key):
 
