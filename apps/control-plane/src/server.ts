@@ -54,7 +54,41 @@ import {
   type RateLimitResult,
 } from './rate-limit.js';
 
-export const REQUIRED_CONTROL_PLANE_MIGRATION = '0004_control_plane_tenants.sql';
+export const REQUIRED_CONTROL_PLANE_MIGRATIONS = [
+  '0001_init.sql',
+  '0002_indexer_metadata.sql',
+  '0003_settler_audit.sql',
+  '0004_control_plane_tenants.sql',
+  '0005_security_reconciliation_hardening.sql',
+  '0006_vault_resume_backfill_guard.sql',
+] as const;
+
+export const REQUIRED_CONTROL_PLANE_MIGRATION =
+  REQUIRED_CONTROL_PLANE_MIGRATIONS[REQUIRED_CONTROL_PLANE_MIGRATIONS.length - 1];
+
+export interface ControlPlaneMigrationCheckResult {
+  readonly ready: boolean;
+  readonly missing: readonly string[];
+}
+
+/**
+ * Verify that every required schema and security-hardening migration (0001-0006)
+ * is recorded in `schema_migrations`. Fails closed if any required migration is absent.
+ */
+export async function checkRequiredControlPlaneMigrations(
+  pool: Pool,
+): Promise<ControlPlaneMigrationCheckResult> {
+  const res = await pool.query<{ version: string }>(
+    'SELECT version FROM schema_migrations WHERE version = ANY($1::text[])',
+    [REQUIRED_CONTROL_PLANE_MIGRATIONS],
+  );
+  const applied = new Set(res.rows.map((r) => r.version));
+  const missing = REQUIRED_CONTROL_PLANE_MIGRATIONS.filter((v) => !applied.has(v));
+  return {
+    ready: missing.length === 0,
+    missing,
+  };
+}
 
 const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -194,12 +228,14 @@ export function resolveClientIp(
   req: Pick<IncomingMessage, 'headers' | 'socket'>,
   options: ClientIpTrustOptions,
 ): string {
-  const peerIp = normalizeIpAddress(req.socket?.remoteAddress) || 'unknown';
+  const rawPeer = req.socket?.remoteAddress?.trim() ?? '';
+  const normalizedPeer = normalizeIpAddress(rawPeer);
+  const peerIp = normalizedPeer || (rawPeer.length > 0 ? rawPeer.toLowerCase() : 'unknown');
   if (!options.trustTlsProxy || options.trustedProxyHops < 1) {
     return peerIp;
   }
 
-  if (options.trustedProxyIps.length === 0) {
+  if (normalizedPeer.length === 0 || options.trustedProxyIps.length === 0) {
     return peerIp;
   }
 
@@ -208,7 +244,7 @@ export function resolveClientIp(
     return (
       normalizedAllowed.length > 0 &&
       net.isIP(normalizedAllowed) !== 0 &&
-      normalizedAllowed === peerIp
+      normalizedAllowed === normalizedPeer
     );
   });
   if (!peerIsTrustedProxy) {
@@ -445,11 +481,8 @@ export function createControlPlaneServer(deps: ControlPlaneServerDeps): http.Ser
         }
         try {
           await pool.query('SELECT 1');
-          const mig = await pool.query<{ version: string }>(
-            'SELECT version FROM schema_migrations WHERE version = $1',
-            [REQUIRED_CONTROL_PLANE_MIGRATION],
-          );
-          if (mig.rows.length === 0) {
+          const mig = await checkRequiredControlPlaneMigrations(pool);
+          if (!mig.ready) {
             sendJson(res, 503, requestId, {
               status: 'not_ready',
               reason: 'REQUIRED_MIGRATION_MISSING',

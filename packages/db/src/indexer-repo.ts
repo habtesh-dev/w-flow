@@ -288,6 +288,15 @@ export async function haltStreamFailClosed(
   },
 ): Promise<PersistedCheckpoint> {
   return withClientTransaction(client, async (tx) => {
+    // Canonical lock order: lock parent vaults row BEFORE indexer_checkpoints to avoid
+    // deadlocks with operator resume and database resume-guard triggers (SEC-L1).
+    await tx.query(
+      params.haltVaultReason
+        ? 'SELECT vault_id FROM vaults WHERE vault_id = $1 FOR UPDATE'
+        : 'SELECT vault_id FROM vaults WHERE vault_id = $1 FOR SHARE',
+      [params.stream.vaultId],
+    );
+
     const res = await tx.query<RawCheckpointRow>(
       `UPDATE indexer_checkpoints
        SET status = $4,
@@ -349,6 +358,8 @@ export async function authorizeAuditedFilterReset(
     readonly reason: string;
     readonly fromLedger: LedgerSeq;
     readonly toLedger: LedgerSeq;
+    /** Optional hook executed inside the transaction right before COMMIT (concurrency tests). */
+    readonly beforeCommitHook?: (tx: PoolClient) => Promise<void>;
   },
 ): Promise<PersistedCheckpoint> {
   if (params.operatorId.trim().length === 0) {
@@ -362,6 +373,21 @@ export async function authorizeAuditedFilterReset(
   }
 
   return withClientTransaction(client, async (tx) => {
+    // Canonical lock order (SEC-L1): lock parent vaults row FOR UPDATE BEFORE locking
+    // indexer_checkpoints so concurrent recordControlledOperatorVaultResume() calls strictly
+    // serialize without deadlock and can NEVER leave an ACTIVE vault with a BACKFILLING stream.
+    const vaultRes = await tx.query<{ status: string }>(
+      `SELECT status
+       FROM vaults
+       WHERE vault_id = $1
+       FOR UPDATE`,
+      [params.stream.vaultId],
+    );
+    const vaultRow = vaultRes.rows[0];
+    if (!vaultRow) {
+      throw new CheckpointConflictError('Parent vault not found for filter reset');
+    }
+
     const curRes = await tx.query<RawCheckpointRow>(
       `SELECT vault_id, stream_kind, target_contract_id, filter_fingerprint,
               rpc_provider_id, last_cursor, last_processed_ledger, last_event_id,
@@ -383,6 +409,21 @@ export async function authorizeAuditedFilterReset(
       );
     }
 
+    // Fail-closed invariant: if the vault is ACTIVE when a stream enters BACKFILLING,
+    // transition the vault to HALTED so ACTIVE + BACKFILLING can never coexist.
+    if (vaultRow.status === 'ACTIVE') {
+      await tx.query(
+        `UPDATE vaults
+         SET status = 'HALTED',
+             halt_reason = 'FILTER_RESET_BACKFILL_REQUIRED',
+             halted_at = now(),
+             halt_seq = nextval('wflow_security_event_seq'),
+             updated_at = now()
+         WHERE vault_id = $1 AND status = 'ACTIVE'`,
+        [params.stream.vaultId],
+      );
+    }
+
     await appendSystemAuditLog(
       tx,
       'OPERATOR_FILTER_RESET_AUTHORIZED',
@@ -396,6 +437,7 @@ export async function authorizeAuditedFilterReset(
         fromLedger: params.fromLedger.toString(10),
         toLedger: params.toLedger.toString(10),
         previousProcessedLedger: current.lastProcessedLedger.toString(10),
+        haltedActiveVault: vaultRow.status === 'ACTIVE',
       },
     );
 
@@ -422,6 +464,9 @@ export async function authorizeAuditedFilterReset(
     if (!updated) {
       throw new CheckpointConflictError('Failed to update checkpoint during filter reset');
     }
+    if (params.beforeCommitHook) {
+      await params.beforeCommitHook(tx);
+    }
     return mapCheckpointRow(updated);
   });
 }
@@ -433,6 +478,10 @@ export async function transitionCheckpointStatus(
   nextStatus: CheckpointStatus,
 ): Promise<PersistedCheckpoint> {
   return withClientTransaction(client, async (tx) => {
+    // Canonical lock order: lock parent vaults row BEFORE indexer_checkpoints to avoid
+    // deadlocks with operator resume and database resume-guard triggers (SEC-L1).
+    await tx.query('SELECT vault_id FROM vaults WHERE vault_id = $1 FOR SHARE', [key.vaultId]);
+
     const res = await tx.query<RawCheckpointRow>(
       `UPDATE indexer_checkpoints
        SET status = $5,

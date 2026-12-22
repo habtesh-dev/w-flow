@@ -36,7 +36,7 @@ paths:
                   timestamp: { type: string, format: date-time }
   /health/ready:
     get:
-      summary: Readiness probe (PostgreSQL connectivity and migration 0004 check)
+      summary: Readiness probe (PostgreSQL connectivity and required migrations 0001-0006 check)
       security: []
       responses:
         '200':
@@ -121,8 +121,10 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '413':
           $ref: '#/components/responses/ErrorResponse'
-        '429':
+        '415':
           $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
         '503':
           description: Vault failed Tier 2 W-address issuance safety gate
           content:
@@ -161,6 +163,8 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '403':
           $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/customers/{id}:
     get:
       summary: Get customer by ID with active CAP-84 deposit addresses
@@ -180,8 +184,16 @@ paths:
                 required: [customer]
                 properties:
                   customer: { $ref: '#/components/schemas/Customer' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
         '404':
           $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/customers/{id}/deposit-address:
     get:
       summary: Get active CAP-84 W-address for a customer
@@ -205,8 +217,16 @@ paths:
                 required: [depositAddress]
                 properties:
                   depositAddress: { $ref: '#/components/schemas/DepositAddress' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
         '404':
           $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/deposits:
     get:
       summary: List indexed deposits for the authenticated tenant
@@ -254,6 +274,14 @@ paths:
                     items: { $ref: '#/components/schemas/Deposit' }
                   nextCursor: { type: [string, 'null'] }
                   limit: { type: integer }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/deposits/{id}:
     get:
       summary: Get indexed deposit by ID
@@ -273,8 +301,16 @@ paths:
                 required: [deposit]
                 properties:
                   deposit: { $ref: '#/components/schemas/Deposit' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
         '404':
           $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/settlements:
     get:
       summary: List settlement sweep batches (read-only)
@@ -319,6 +355,14 @@ paths:
                     items: { $ref: '#/components/schemas/Settlement' }
                   nextCursor: { type: [string, 'null'] }
                   limit: { type: integer }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/settlements/{id}:
     get:
       summary: Get settlement batch detail with immutable deposit membership and attempt history
@@ -338,8 +382,16 @@ paths:
                 required: [settlement]
                 properties:
                   settlement: { $ref: '#/components/schemas/SettlementDetail' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
         '404':
           $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/vaults/{id}/health:
     get:
       summary: Get read-only vault health, eligibility, indexer lag, settler backlog, and reconciliation status
@@ -359,8 +411,16 @@ paths:
                 required: [vault]
                 properties:
                   vault: { $ref: '#/components/schemas/VaultHealth' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
         '404':
           $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/api-keys/rotate:
     post:
       summary: Rotate a tenant API key (returns new plaintext key once)
@@ -396,6 +456,20 @@ paths:
                   previousKeyId: { type: string, format: uuid }
                   previousRevoked: { type: boolean }
                   warning: { type: string }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/ErrorResponse'
+        '415':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
   /v1/api-keys/{id}/revoke:
     post:
       summary: Immediately revoke a tenant-owned API key
@@ -426,8 +500,20 @@ paths:
                   keyId: { type: string, format: uuid }
                   revokedAt: { type: string, format: date-time }
                   status: { type: string, enum: [REVOKED] }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
         '404':
           $ref: '#/components/responses/ErrorResponse'
+        '413':
+          $ref: '#/components/responses/ErrorResponse'
+        '415':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
 components:
   securitySchemes:
     BearerApiKey:
@@ -446,6 +532,25 @@ components:
   responses:
     ErrorResponse:
       description: Structured error response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    RateLimitedResponse:
+      description: Rate limit or in-flight authentication concurrency limit exceeded
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying
+          schema: { type: integer, minimum: 1 }
+        X-RateLimit-Limit:
+          description: Maximum requests permitted in the active fixed window (omitted on in-flight concurrency shedding)
+          schema: { type: integer, minimum: 1 }
+        X-RateLimit-Remaining:
+          description: Remaining requests in the active fixed window
+          schema: { type: integer, minimum: 0 }
+        X-RateLimit-Reset:
+          description: Unix epoch seconds when the active window resets
+          schema: { type: integer }
       content:
         application/json:
           schema:

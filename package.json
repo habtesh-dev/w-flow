@@ -1,12 +1,12 @@
 {
-  "name": "w-flow-cap84-poc",
+  "name": "w-flow",
   "version": "0.1.0",
   "private": true,
-  "description": "Isolated zero-Rust Node.js Testnet PoC for Stellar Protocol 30 / CAP-84 W-address deposit identification",
+  "description": "Deposit infrastructure for Stellar smart accounts (CAP-84 W-address indexing, custody vault, settlement worker, safety keeper, and control-plane API)",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
-    "node": "^24.0.0"
+    "node": ">=22.12.0 <26.0.0"
   },
   "scripts": {
     "poc:smoke": "node poc/smoke-test.mjs",

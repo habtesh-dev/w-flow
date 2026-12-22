@@ -12,9 +12,20 @@ interface BucketState {
 }
 
 /**
- * Bounded in-memory fixed-window rate limiter.
+ * Bounded single-process, in-memory fixed-window rate limiter.
  * Evicts expired entries (and oldest entries if maxBuckets is exceeded) so
  * high-cardinality IP spraying cannot cause unbounded memory growth.
+ *
+ * Deployment scope (SEC-L2 / SEC-L3):
+ * - Enforces limits per Node.js process only; it does NOT provide distributed
+ *   cross-replica rate limiting. Multi-replica deployments must enforce global
+ *   ceilings at an upstream API gateway/reverse proxy or plug in a shared store.
+ * - For shared-NAT failed-auth protection (`authfail:<clientIp>`), an IP that
+ *   exhausts `CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX` with syntactically valid
+ *   invalid Bearer keys is cooled down for at most one bounded window
+ *   (`CONTROL_PLANE_RATE_LIMIT_WINDOW_MS`, default 60s) to prevent PostgreSQL
+ *   auth-lookup amplification. Missing/malformed headers (`noauth:<clientIp>`)
+ *   and noisy valid tenants (`key:<keyId>`) are isolated and cannot trigger it.
  */
 export class ControlPlaneRateLimiter {
   private readonly maxRequests: number;

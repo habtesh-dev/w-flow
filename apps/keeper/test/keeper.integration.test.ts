@@ -21,8 +21,10 @@ import {
 } from '../../../packages/core/src/index.js';
 import {
   SettlerConflictError,
+  authorizeAuditedFilterReset,
   createDbLogger,
   createDbPool,
+  discoverMonitoredStreams,
   getSettlementVaultById,
   loadDbEnv,
   recordAuditedRescueReconciliation,
@@ -1182,6 +1184,361 @@ describe('apps/keeper PostgreSQL 16.16 integration tests (Phase 3E)', () => {
         assert.equal(resumed.newStatus, 'ACTIVE');
       } finally {
         client.release();
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('Final Hardening (SEC-L1, SEC-L4, ARCH-02): enforces DB backfill trigger, serializes concurrent resume vs filter reset without ACTIVE+BACKFILLING, and deduplicates identical uncleared rescue audit rows', async () => {
+    const fx = await createFixture();
+    try {
+      const rpcClient = new ConsensusKeeperRpcClient([fx.primaryRpc]);
+
+      // --- Part 1 (ARCH-02): Repeated Keeper ticks on same uncleared rescue deduplicate audit_logs ---
+      fx.primaryRpc.totalRescued = 5_000_000n;
+      fx.primaryRpc.balance = 15_000_000n;
+      fx.primaryRpc.sweepNonce = 1n;
+      fx.primaryRpc.ledger = 1011n;
+
+      const rescue1BatchId = crypto.randomUUID();
+      const rescue1SweepId = 'c1'.repeat(32);
+      await fx.pool.query(
+        `INSERT INTO chain_events (
+           event_id, vault_id, stream_kind, contract_id, event_type,
+           ledger, ledger_closed_at, tx_hash, to_address, amount_stroops,
+           sweep_id, sweep_nonce, token_contract_id, raw_payload
+         ) VALUES ('1011-0', $1, 'VAULT_CONTRACT', $2, 'wflow_rescue', 1011, now(), $3, $4, 5000000, $5, 0, $6, '{}'::jsonb)`,
+        [fx.vaultId, VAULT_C, 'd1'.repeat(32), fx.treasuryG, rescue1SweepId, SAC_C],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_batches (
+           sweep_batch_id, vault_id, sac_contract_id, destination_address,
+           expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+           state, confirmed_ledger, vault_event_id
+         ) VALUES ($1, $2, $3, $4, 0, $5, 5000000, TRUE, TRUE, 'CONFIRMED', 1011, '1011-0')`,
+        [rescue1BatchId, fx.vaultId, SAC_C, fx.treasuryG, rescue1SweepId],
+      );
+      await fx.pool.query(
+        `UPDATE indexer_checkpoints SET last_processed_ledger = 1011, last_chain_ledger = 1011 WHERE vault_id = $1`,
+        [fx.vaultId],
+      );
+
+      // Tick 1: halts vault, creates 1 audit row, produces valid post-halt MATCH run1
+      const t1 = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(t1.vaultStatus, 'HALTED');
+      assert.equal(t1.reconciliationStatus, 'MATCH');
+      assert.ok(t1.alerts.some((a) => a.code === 'UNRECONCILED_RESCUE_DETECTED'));
+      const run1Id = t1.tokenReconciliations[0]!.runId!;
+
+      const haltSeqAfterT1 = (
+        await fx.pool.query<{ halt_seq: string }>(
+          'SELECT halt_seq::text FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        )
+      ).rows[0]!.halt_seq;
+
+      // Tick 2 on exact same uncleared rescue: MUST stay HALTED, keep emitting CRITICAL alert,
+      // preserve halt_seq, and NOT spam a duplicate VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE row!
+      const t2 = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(t2.vaultStatus, 'HALTED');
+      assert.ok(t2.alerts.some((a) => a.code === 'UNRECONCILED_RESCUE_DETECTED'));
+
+      const auditCountAfterT2 = (
+        await fx.pool.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt
+           FROM audit_logs
+           WHERE resource_id = $1 AND action = 'VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE'`,
+          [fx.vaultId],
+        )
+      ).rows[0]!.cnt;
+      assert.equal(auditCountAfterT2, '1');
+
+      const haltSeqAfterT2 = (
+        await fx.pool.query<{ halt_seq: string }>(
+          'SELECT halt_seq::text FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        )
+      ).rows[0]!.halt_seq;
+      assert.equal(haltSeqAfterT2, haltSeqAfterT1);
+
+      // Now a SECOND distinct rescue is indexed while Rescue #1 is still uncleared:
+      // fingerprint changes -> MUST advance halt_seq, invalidate prior verification, and add 2nd audit row!
+      fx.primaryRpc.totalRescued = 7_000_000n;
+      fx.primaryRpc.balance = 13_000_000n;
+      fx.primaryRpc.sweepNonce = 2n;
+      fx.primaryRpc.ledger = 1012n;
+
+      const rescue2BatchId = crypto.randomUUID();
+      const rescue2SweepId = 'c2'.repeat(32);
+      await fx.pool.query(
+        `INSERT INTO chain_events (
+           event_id, vault_id, stream_kind, contract_id, event_type,
+           ledger, ledger_closed_at, tx_hash, to_address, amount_stroops,
+           sweep_id, sweep_nonce, token_contract_id, raw_payload
+         ) VALUES ('1012-0', $1, 'VAULT_CONTRACT', $2, 'wflow_rescue', 1012, now(), $3, $4, 2000000, $5, 1, $6, '{}'::jsonb)`,
+        [fx.vaultId, VAULT_C, 'd2'.repeat(32), fx.treasuryG, rescue2SweepId, SAC_C],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_batches (
+           sweep_batch_id, vault_id, sac_contract_id, destination_address,
+           expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+           state, confirmed_ledger, vault_event_id
+         ) VALUES ($1, $2, $3, $4, 1, $5, 2000000, TRUE, TRUE, 'CONFIRMED', 1012, '1012-0')`,
+        [rescue2BatchId, fx.vaultId, SAC_C, fx.treasuryG, rescue2SweepId],
+      );
+      await fx.pool.query(
+        `UPDATE indexer_checkpoints SET last_processed_ledger = 1012, last_chain_ledger = 1012 WHERE vault_id = $1`,
+        [fx.vaultId],
+      );
+
+      const t3 = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(t3.vaultStatus, 'HALTED');
+      assert.equal(t3.reconciliationStatus, 'MATCH');
+      const run2Id = t3.tokenReconciliations[0]!.runId!;
+      assert.notEqual(run2Id, run1Id);
+
+      const auditCountAfterT3 = (
+        await fx.pool.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt
+           FROM audit_logs
+           WHERE resource_id = $1 AND action = 'VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE'`,
+          [fx.vaultId],
+        )
+      ).rows[0]!.cnt;
+      assert.equal(auditCountAfterT3, '2');
+
+      const haltSeqAfterT3 = (
+        await fx.pool.query<{ halt_seq: string }>(
+          'SELECT halt_seq::text FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        )
+      ).rows[0]!.halt_seq;
+      assert.ok(BigInt(haltSeqAfterT3) > BigInt(haltSeqAfterT2));
+
+      // Clear both rescues using distinct post-rescue MATCH runs so we can test SEC-L4 & SEC-L1
+      const c1 = await fx.pool.connect();
+      const c2 = await fx.pool.connect();
+      try {
+        // Produce one more fresh MATCH run so each rescue batch has a unique reconciliation run (A-02)
+        const t4 = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        const run3Id = t4.tokenReconciliations[0]!.runId!;
+        assert.notEqual(run3Id, run2Id);
+
+        await recordAuditedRescueReconciliation(c1, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue1BatchId,
+          operatorId: 'op-sec',
+          note: 'Rescue #1 cleared',
+          reconciliationRunId: run2Id,
+        });
+        await recordAuditedRescueReconciliation(c1, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue2BatchId,
+          operatorId: 'op-sec',
+          note: 'Rescue #2 cleared',
+          reconciliationRunId: run3Id,
+        });
+
+        // --- Part 2 (SEC-L4): Direct SQL PostgreSQL trigger blocks HALTED -> ACTIVE while BACKFILLING ---
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'BACKFILLING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+
+        await assert.rejects(
+          () =>
+            fx.pool.query(
+              `UPDATE vaults SET status = 'ACTIVE', halt_reason = NULL WHERE vault_id = $1`,
+              [fx.vaultId],
+            ),
+          (err: unknown) =>
+            typeof err === 'object' &&
+            err !== null &&
+            'code' in err &&
+            (err as { code: string }).code === '23514' &&
+            /BACKFILLING/.test(String((err as { message?: string }).message)),
+        );
+
+        // Restore stream to RUNNING -> now test Part 3 (SEC-L1) deterministic concurrency!
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'RUNNING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+
+        const streams = await discoverMonitoredStreams(fx.pool);
+        const sacStream = streams.find(
+          (s) => s.vaultId === fx.vaultId && s.streamKind === 'SAC_TOKEN',
+        )!;
+        assert.ok(sacStream);
+
+        // --- Part 3A (SEC-L1): Interleaving A — FilterReset locks first, Resume runs concurrently ---
+        let signalFilterResetInTx!: () => void;
+        let releaseFilterResetTx!: () => void;
+        const filterResetInTx = new Promise<void>((r) => {
+          signalFilterResetInTx = r;
+        });
+        const filterResetGate = new Promise<void>((r) => {
+          releaseFilterResetTx = r;
+        });
+
+        const filterResetPromise = authorizeAuditedFilterReset(c1, {
+          stream: sacStream,
+          operatorId: 'op-indexer',
+          reason: 'Concurrent filter reset interleaving A',
+          fromLedger: parseLedgerSeq('1010'),
+          toLedger: parseLedgerSeq('1012'),
+          beforeCommitHook: async () => {
+            signalFilterResetInTx();
+            await filterResetGate;
+          },
+        });
+        await filterResetInTx;
+
+        // Start operator resume on separate connection c2; it MUST block on vaults FOR UPDATE
+        // until filterReset commits, then observe BACKFILLING and reject fail-closed!
+        const concurrentResumePromise = recordControlledOperatorVaultResume(c2, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-keeper',
+          reason: 'Concurrent resume while filter reset commits BACKFILLING',
+          reconciliationRunId: run3Id,
+        });
+        // Give c2 a tick to enqueue behind c1's vaults FOR UPDATE lock, then release c1
+        await new Promise((r) => setTimeout(r, 50));
+        releaseFilterResetTx();
+
+        const resetCp = await filterResetPromise;
+        assert.equal(resetCp.status, 'BACKFILLING');
+
+        await assert.rejects(
+          () => concurrentResumePromise,
+          (err: unknown) =>
+            err instanceof SettlerConflictError && /backfilling=1/.test(err.message),
+        );
+
+        // Assert safe post-condition: HALTED + BACKFILLING (never ACTIVE + BACKFILLING)
+        const stateAfterA = await fx.pool.query<{ v_status: string; cp_status: string }>(
+          `SELECT v.status AS v_status, ic.status AS cp_status
+           FROM vaults v
+           JOIN indexer_checkpoints ic ON ic.vault_id = v.vault_id AND ic.stream_kind = 'SAC_TOKEN'
+           WHERE v.vault_id = $1`,
+          [fx.vaultId],
+        );
+        assert.equal(stateAfterA.rows[0]?.v_status, 'HALTED');
+        assert.equal(stateAfterA.rows[0]?.cp_status, 'BACKFILLING');
+
+        // --- Part 3B (SEC-L1): Interleaving B — Resume locks first, FilterReset runs concurrently ---
+        // Restore stream to RUNNING so Resume is legitimately eligible
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'RUNNING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+
+        let signalResumeInTx!: () => void;
+        let releaseResumeTx!: () => void;
+        const resumeInTx = new Promise<void>((r) => {
+          signalResumeInTx = r;
+        });
+        const resumeGate = new Promise<void>((r) => {
+          releaseResumeTx = r;
+        });
+
+        const resumeFirstPromise = recordControlledOperatorVaultResume(c1, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-keeper',
+          reason: 'Concurrent resume interleaving B',
+          reconciliationRunId: run3Id,
+          beforeCommitHook: async () => {
+            signalResumeInTx();
+            await resumeGate;
+          },
+        });
+        await resumeInTx;
+
+        const filterResetSecondPromise = authorizeAuditedFilterReset(c2, {
+          stream: sacStream,
+          operatorId: 'op-indexer',
+          reason: 'Concurrent filter reset right after resume',
+          fromLedger: parseLedgerSeq('1010'),
+          toLedger: parseLedgerSeq('1012'),
+        });
+        await new Promise((r) => setTimeout(r, 50));
+        releaseResumeTx();
+
+        const resumedB = await resumeFirstPromise;
+        assert.equal(resumedB.newStatus, 'ACTIVE');
+        const resetB = await filterResetSecondPromise;
+        assert.equal(resetB.status, 'BACKFILLING');
+
+        // Because authorizeAuditedFilterReset locks vaults FOR UPDATE and halts an ACTIVE vault,
+        // the final state is HALTED (FILTER_RESET_BACKFILL_REQUIRED) + BACKFILLING — NEVER ACTIVE + BACKFILLING!
+        const stateAfterB = await fx.pool.query<{
+          v_status: string;
+          halt_reason: string | null;
+          cp_status: string;
+        }>(
+          `SELECT v.status AS v_status, v.halt_reason, ic.status AS cp_status
+           FROM vaults v
+           JOIN indexer_checkpoints ic ON ic.vault_id = v.vault_id AND ic.stream_kind = 'SAC_TOKEN'
+           WHERE v.vault_id = $1`,
+          [fx.vaultId],
+        );
+        assert.equal(stateAfterB.rows[0]?.v_status, 'HALTED');
+        assert.equal(stateAfterB.rows[0]?.halt_reason, 'FILTER_RESET_BACKFILL_REQUIRED');
+        assert.equal(stateAfterB.rows[0]?.cp_status, 'BACKFILLING');
+
+        // --- Part 4 (SEC-L4 Positive): Legitimate recovery succeeds once stream returns to RUNNING ---
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'RUNNING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+        const tFinal = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(tFinal.reconciliationStatus, 'MATCH');
+        const finalRunId = tFinal.tokenReconciliations[0]!.runId!;
+
+        const resumedFinal = await recordControlledOperatorVaultResume(c1, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-sec-lead',
+          reason: 'Backfill complete, fresh post-halt MATCH confirmed',
+          reconciliationRunId: finalRunId,
+        });
+        assert.equal(resumedFinal.newStatus, 'ACTIVE');
+      } finally {
+        c1.release();
+        c2.release();
       }
     } finally {
       await fx.cleanup();

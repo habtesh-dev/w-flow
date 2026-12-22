@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Keypair, Networks } from '@stellar/stellar-sdk';
 import { InvariantViolationError } from '../../../packages/core/src/index.js';
 import {
@@ -14,6 +17,7 @@ import {
   ControlPlaneRateLimiter,
   ForbiddenControlPlaneEnvError,
   InFlightAuthLimiter,
+  REQUIRED_CONTROL_PLANE_MIGRATIONS,
   assertNoSigningKeysInControlPlaneEnv,
   deriveApiKeyHash,
   generateApiKey,
@@ -24,6 +28,9 @@ import {
   resolveClientIp,
   verifyApiKeyHashConstantTime,
 } from '../src/index.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const OPENAPI_PATH = path.resolve(__dirname, '..', 'openapi.yaml');
 
 const VALID_PEPPER = 'a'.repeat(32) + '9f3c2b1e';
 const BASE_ENV: NodeJS.ProcessEnv = {
@@ -209,8 +216,14 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
         ),
       );
 
-      // Fail-closed on invalid proxy allowlist entries (CIDR, hostname, garbage)
-      for (const badList of ['not-an-ip', '10.0.0.0/24', '127.0.0.1,999.999.999.999']) {
+      // Fail-closed on invalid proxy allowlist entries (CIDR, hostname, IPv6 %zone, garbage)
+      for (const badList of [
+        'not-an-ip',
+        '10.0.0.0/24',
+        '127.0.0.1,999.999.999.999',
+        'fe80::1%eth0',
+        'fe80::1%25eth0',
+      ]) {
         assert.throws(() =>
           loadControlPlaneConfig(
             {
@@ -369,6 +382,66 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
       assert.equal(
         resolveClientIp(fakeReq('10.0.0.5', '1.1.1.1, 203.0.113.9, 10.0.0.2'), twoHops),
         '203.0.113.9',
+      );
+    });
+
+    it('canonicalizes expanded IPv6 & IPv4-mapped IPv6 forms per RFC 5952 and rejects %zone identifiers (SEC-L2)', () => {
+      // RFC 5952 canonicalization of expanded, uppercase, leading-zero, and zero-run forms
+      assert.equal(normalizeIpAddress('2001:0db8:0000:0000:0000:0000:0000:0001'), '2001:db8::1');
+      assert.equal(normalizeIpAddress('2001:DB8::0001'), '2001:db8::1');
+      assert.equal(normalizeIpAddress('0:0:0:0:0:0:0:1'), '::1');
+      assert.equal(normalizeIpAddress('0000:0000:0000:0000:0000:0000:0000:0000'), '::');
+      // RFC 5952 §4.2.2: single zero hextet MUST NOT be compressed to ::
+      assert.equal(normalizeIpAddress('2001:0db8:0000:0001:0001:0001:0001:0001'), '2001:db8:0:1:1:1:1:1');
+      // RFC 5952 §4.2.3: equal-length zero runs compress leftmost
+      assert.equal(normalizeIpAddress('2001:db8:0:0:1:0:0:1'), '2001:db8::1:0:0:1');
+      // All IPv4-mapped IPv6 variants unify to canonical dotted-quad IPv4
+      assert.equal(normalizeIpAddress('::ffff:10.0.0.5'), '10.0.0.5');
+      assert.equal(normalizeIpAddress('0:0:0:0:0:ffff:10.0.0.5'), '10.0.0.5');
+      assert.equal(normalizeIpAddress('0000:0000:0000:0000:0000:FFFF:0a00:0005'), '10.0.0.5');
+      assert.equal(normalizeIpAddress('::ffff:0a00:0005'), '10.0.0.5');
+      // Zone identifiers MUST be rejected fail-closed
+      assert.equal(normalizeIpAddress('fe80::1%eth0'), '');
+      assert.equal(normalizeIpAddress('fe80::1%25eth0'), '');
+
+      // Expanded IPv6 peer matches compressed IPv6 allowlist and canonicalizes XFF client IP
+      const ipv6Opts: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 1,
+        trustedProxyIps: ['2001:0db8:0000:0000:0000:0000:0000:0003'],
+      };
+      assert.equal(
+        resolveClientIp(
+          fakeReq('2001:db8::3', '1.2.3.4, 2001:0DB8:0000:0000:0000:0000:0000:0009'),
+          ipv6Opts,
+        ),
+        '2001:db8::9',
+      );
+
+      // Hex IPv4-mapped IPv6 peer matches dotted-quad IPv4 allowlist
+      const mappedOpts: ClientIpTrustOptions = {
+        trustTlsProxy: true,
+        trustedProxyHops: 1,
+        trustedProxyIps: ['10.0.0.5'],
+      };
+      assert.equal(
+        resolveClientIp(fakeReq('::ffff:0a00:0005', '1.2.3.4, ::ffff:cb00:7109'), mappedOpts),
+        '203.0.113.9',
+      );
+
+      // X-Forwarded-For with %zone identifier MUST fail closed back to canonical peer IP
+      assert.equal(
+        resolveClientIp(fakeReq('10.0.0.5', '1.2.3.4, fe80::1%eth0'), mappedOpts),
+        '10.0.0.5',
+      );
+      // Link-local socket peer with %zone MUST never match trustedProxyIps or trust XFF
+      assert.equal(
+        resolveClientIp(fakeReq('fe80::1%eth0', '203.0.113.9'), {
+          trustTlsProxy: true,
+          trustedProxyHops: 1,
+          trustedProxyIps: ['fe80::1'],
+        }),
+        'fe80::1%eth0',
       );
     });
   });
@@ -566,6 +639,76 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
       assert.throws(() => decodeKeysetCursor(arrCursor), InvariantViolationError);
       const numCursor = Buffer.from('{"ledger":123}', 'utf8').toString('base64url');
       assert.throws(() => decodeKeysetCursor(numCursor), InvariantViolationError);
+    });
+  });
+
+  describe('readiness migration manifest & OpenAPI specification parity (ARCH-01, DOC-01)', () => {
+    it('requires migrations 0001 through 0006 including security hardening migrations 0005 and 0006', () => {
+      assert.deepEqual(REQUIRED_CONTROL_PLANE_MIGRATIONS, [
+        '0001_init.sql',
+        '0002_indexer_metadata.sql',
+        '0003_settler_audit.sql',
+        '0004_control_plane_tenants.sql',
+        '0005_security_reconciliation_hardening.sql',
+        '0006_vault_resume_backfill_guard.sql',
+      ]);
+    });
+
+    it('documents all 12 routes and explicit 401, 403, and 429 responses on every protected /v1 operation', () => {
+      const yaml = fs.readFileSync(OPENAPI_PATH, 'utf8').replace(/\r\n/g, '\n');
+      assert.match(yaml, /^openapi:\s*3\.1\.0$/m);
+      assert.match(yaml, /migrations 0001-0006/);
+      assert.match(yaml, /^    RateLimitedResponse:$/m);
+
+      const pathsSection = yaml.split('\npaths:\n')[1]?.split('\ncomponents:\n')[0];
+      assert.ok(pathsSection, 'openapi.yaml must contain paths and components sections');
+
+      const expectedPaths = [
+        '/health/live',
+        '/health/ready',
+        '/v1/customers',
+        '/v1/customers/{id}',
+        '/v1/customers/{id}/deposit-address',
+        '/v1/deposits',
+        '/v1/deposits/{id}',
+        '/v1/settlements',
+        '/v1/settlements/{id}',
+        '/v1/vaults/{id}/health',
+        '/v1/api-keys/rotate',
+        '/v1/api-keys/{id}/revoke',
+      ];
+
+      // Split paths block into individual `  /<path>:` chunks
+      const pathBlocks = pathsSection.split(/\n(?=  \/)/);
+      const foundPaths: string[] = [];
+
+      for (const block of pathBlocks) {
+        const pathMatch = /^  (\/[^:\s]+):/.exec(block);
+        assert.ok(pathMatch, `Unexpected path block: ${block.slice(0, 40)}`);
+        const routePath = pathMatch[1]!;
+        foundPaths.push(routePath);
+
+        if (routePath.startsWith('/v1/')) {
+          // Split into individual HTTP method operations (`    get:` / `    post:`)
+          const opBlocks = block.split(/\n(?=    (?:get|post|put|patch|delete):)/).slice(1);
+          assert.ok(opBlocks.length >= 1, `No operations defined for ${routePath}`);
+          for (const opBlock of opBlocks) {
+            const methodMatch = /^    (get|post|put|patch|delete):/.exec(opBlock);
+            assert.ok(methodMatch);
+            const label = `${methodMatch[1]!.toUpperCase()} ${routePath}`;
+            assert.match(opBlock, /'401':/, `${label} must document 401 response`);
+            assert.match(opBlock, /'403':/, `${label} must document 403 response`);
+            assert.match(opBlock, /'429':/, `${label} must document 429 response`);
+            assert.match(
+              opBlock,
+              /RateLimitedResponse/,
+              `${label} 429 response must reference RateLimitedResponse`,
+            );
+          }
+        }
+      }
+
+      assert.deepEqual(foundPaths, expectedPaths);
     });
   });
 });

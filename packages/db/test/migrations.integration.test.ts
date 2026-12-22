@@ -71,7 +71,7 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
     assert.equal(row.data_checksums, 'on');
   });
 
-  it('applies 0001 through 0005 cleanly, preserves 0001-0004 checksums, enforces same-vault destination FK, and is idempotent on re-run', async () => {
+  it('applies 0001 through 0006 cleanly, preserves 0001-0005 checksums, enforces same-vault destination FK, and is idempotent on re-run', async () => {
     const first = await runMigrations(testPool, MIGRATIONS_DIR);
     assert.deepEqual(first.applied, [
       '0001_init.sql',
@@ -79,6 +79,7 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
       '0003_settler_audit.sql',
       '0004_control_plane_tenants.sql',
       '0005_security_reconciliation_hardening.sql',
+      '0006_vault_resume_backfill_guard.sql',
     ]);
     assert.deepEqual(first.alreadyApplied, []);
 
@@ -102,7 +103,11 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
       byVersion.get('0004_control_plane_tenants.sql'),
       '5612a7a915254fb4c0b355381b757f9f321ac518a9dd2b49ece2e48175cd26c2',
     );
-    assert.match(byVersion.get('0005_security_reconciliation_hardening.sql') ?? '', /^[0-9a-f]{64}$/);
+    assert.equal(
+      byVersion.get('0005_security_reconciliation_hardening.sql'),
+      '3d44f4bc092e7c6eab2998012cc72e513b9870a19b525770347a2f30282496ff',
+    );
+    assert.match(byVersion.get('0006_vault_resume_backfill_guard.sql') ?? '', /^[0-9a-f]{64}$/);
 
     const second = await runMigrations(testPool, MIGRATIONS_DIR);
     assert.deepEqual(second.applied, []);
@@ -112,6 +117,7 @@ describe('packages/db PostgreSQL 16.16 migration & schema integration tests', ()
       '0003_settler_audit.sql',
       '0004_control_plane_tenants.sql',
       '0005_security_reconciliation_hardening.sql',
+      '0006_vault_resume_backfill_guard.sql',
     ]);
   });
 
