@@ -8,12 +8,12 @@ Open-source Stellar Protocol 30 / CAP-84 deposit identification, persistent even
 
 ## Who W-Flow Is For
 
-- **Stellar fintechs and payment providers** receiving customer SAC token deposits without forcing users to attach error-prone Stellar memos.
-- **Soroban smart-account and wallet applications** needing deterministic per-customer deposit routing into a shared vault contract.
+- **Stellar fintechs and payment providers** receiving customer SAC token deposits without requiring users to manually attach error-prone Stellar memos (from CAP-84-compatible wallets and payment interfaces).
+- **Soroban smart-account and wallet applications** needing memo-less per-customer deposit attribution into a shared vault contract.
 - **Custodial platforms and exchanges** migrating from single-account memo routing to contract-level custody controls, allowlists, and auditable reconciliation.
 - **Infrastructure developers** who want an open-source, restart-safe PostgreSQL indexer, settlement worker, and safety monitor rather than building ad-hoc RPC polling scripts.
 
-*Validation status:* W-Flow addresses a documented Stellar ecosystem workflow gap (memo-less customer attribution and safe custody sweep automation on Soroban). No external customer deployments, pilot commitments, or commercial partnerships are claimed at this stage.
+*Validation status:* W-Flow addresses a documented Stellar ecosystem workflow gap (memo-less customer attribution and safe custody sweep automation on Soroban). No external customer deployments, pilot commitments, commercial partnerships, or validated product-market fit are claimed at this stage.
 
 ---
 
@@ -159,11 +159,12 @@ npm run keeper:start
 npm run api:start
 ```
 
-Deterministic offline & PostgreSQL `16.16` verification commands:
+Deterministic offline, PostgreSQL `16.16`, and Rust verification commands (`166` automated tests across JS/TS offline, PostgreSQL integration, and Rust contract suites):
 
 ```bash
 npm run typecheck
 npm run build
+npm test
 npm run test:core
 npm run test:db:unit
 npm run test:db:integration
@@ -175,9 +176,11 @@ npm run test:keeper:unit
 npm run test:keeper:integration
 npm run test:api:unit
 npm run test:api:integration
+# Optional Rust contract checks (requires Rust toolchain in rust-toolchain.toml)
+cargo test --manifest-path contracts/wflow-vault/Cargo.toml
 ```
 
-Additional opt-in live Stellar Testnet suites (disposable Friendbot accounts only):
+Additional opt-in live Stellar Testnet suites (disposable Friendbot accounts only; `test:settler:testnet` reuses the pinned on-chain Wasm without Rust, while `test:indexer:testnet` and `test:keeper:testnet` require a locally compiled `target/wasm32v1-none/release/wflow_vault.wasm`):
 
 ```bash
 npm run test:indexer:testnet
@@ -189,15 +192,18 @@ npm run test:keeper:testnet
 
 ## Security Boundaries & Current Limitations
 
-- **Testnet Only (Not Production-Audited):** Mainnet (`Networks.PUBLIC`) is rejected at startup in `apps/settler`, `apps/keeper`, `apps/control-plane`, and `LocalTestnetKeypairSigner`. No external third-party security audit has been completed.
-- **Role & Key Isolation:** `apps/indexer`, `apps/keeper`, and `apps/control-plane` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and validates complete raw XDR envelopes before signing.
+- **Testnet Demonstration Only (Not Mainnet-Ready or Independently Audited):** Mainnet (`Networks.PUBLIC`) is rejected at startup in `apps/settler`, `apps/keeper`, `apps/control-plane`, and `LocalTestnetKeypairSigner`. No independent third-party security audit has been completed. External KMS/HSM signer integration and an independent third-party security review are mandatory prerequisites before any Mainnet deployment.
+- **Role & Key Isolation:** `apps/indexer`, `apps/keeper`, and `apps/control-plane` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and independently validates complete raw XDR envelopes before signing.
+- **Single-Process Rate & Concurrency Limiters:** `ControlPlaneRateLimiter` and `InFlightAuthLimiter` are per-process in-memory limiters; multi-replica hosting requires upstream gateway or shared-store enforcement.
 - **Database Halt vs. On-Chain Actions:** `apps/keeper` is strictly read-only on-chain—its halts and audited operator resume helper (`recordControlledOperatorVaultResume`) control PostgreSQL operational state and audit logs. On-chain `pause()`, `unpause()`, `rescue_token()`, and TTL extensions remain separate out-of-band governance actions.
-- **Deferred Scope:** External KMS/HSM `VaultSigner`, client TypeScript SDK, webhook delivery, hosted billing/tenant onboarding UI, and web dashboard are not implemented in this milestone.
+- **No Hosted Public Dashboard & Deferred Scope:** W-Flow currently provides backend services, a REST API, and CLI commands (no hosted public web UI or dashboard). External KMS/HSM `VaultSigner`, client TypeScript SDK, webhook delivery, and hosted billing/tenant onboarding UI are deferred beyond this milestone.
 
 ---
 
-## Documentation & License
+## Documentation, Contributing & License
 
+- Repository: https://github.com/habtesh-dev/w-flow
 - Engineering reports: `docs/engineering/`
 - Architecture and design records: `docs/`
+- Contributing: Open an issue or pull request on GitHub; please ensure `npm run typecheck`, unit suites, and `cargo test` (if modifying Rust) pass before submitting.
 - Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)).
