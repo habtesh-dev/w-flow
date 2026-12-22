@@ -33,16 +33,26 @@ Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKe
 
 ```mermaid
 flowchart LR
-  Wallet["CAP-84 Wallet / Payment Interface"] -- "SAC transfer (to_muxed_id, Memo.none)" --> Vault["WFlowVault v1 (Soroban)"]
-  Bare["Bare C-Address Sender"] -. "Unattributed transfer (quarantined)" .-> Vault
-  Vault -- "Stellar RPC events" --> Indexer["apps/indexer (Read-only, zero keys)"]
-  Indexer -- "Atomic ingestion and quarantine" --> DB[("PostgreSQL 16.16 (0001-0006)")]
-  DB -- "Eligible deposits and locks" --> Settler["apps/settler (Sweeper-only VaultSigner)"]
-  Settler -- "WFlowVault::sweep" --> Vault
-  Vault -- "Authorized sweep" --> Treasury["Allowlisted Treasury"]
-  Keeper["apps/keeper (Read-only, zero keys)"] -- "Multi-RPC Wasm/role/balance check" --> Vault
-  Keeper -- "Reconciliation and fail-closed halt" --> DB
-  API["apps/control-plane (Tenant REST, zero keys)"] -- "CAP-84 W-address and read queries" --> DB
+  Wallet["CAP-84 Wallet or Payment Interface"]
+  Bare["Bare C-Address Sender"]
+  Vault["WFlowVault v1 - Soroban Custody Contract"]
+  Treasury["Allowlisted Treasury"]
+  Indexer["apps/indexer - Read-only, zero signing keys"]
+  DB[("PostgreSQL 16.16 - Event and operational state")]
+  Settler["apps/settler - Sweeper-only signing authority"]
+  Keeper["apps/keeper - Read-only, zero signing keys"]
+  API["apps/control-plane - Tenant-isolated REST API, zero signing keys"]
+
+  Wallet -->|CAP-84 SAC transfer| Vault
+  Bare -.->|Bare transfer quarantined| Vault
+  Vault -->|Stellar RPC events| Indexer
+  Indexer -->|Atomic ingestion and quarantine| DB
+  DB -->|Eligible deposits and locks| Settler
+  Settler -->|Authorized sweep| Vault
+  Vault -->|Swept token transfer| Treasury
+  Keeper -->|Multi-RPC state and Wasm checks| Vault
+  Keeper -->|Reconciliation and off-chain halts| DB
+  API -->|W-address provisioning and read queries| DB
 ```
 
 | Component | Responsibility | Signing Keys |
