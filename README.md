@@ -111,7 +111,41 @@ Copy `.env.example` to `.env` (gitignored). Never commit real secrets or private
 
 ## Control-Plane HTTP API
 
-Start the API after applying migrations (`npm run db:migrate`) and setting `CONTROL_PLANE_API_KEY_PEPPER` in `.env`:
+1. **Apply migrations and set a pepper secret:** Ensure PostgreSQL is running, run `npm run db:migrate`, and replace the placeholder `CONTROL_PLANE_API_KEY_PEPPER` in `.env` with a random secret of at least 32 characters (placeholders are rejected at startup):
+
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+2. **Bootstrap the initial API key (one-time):** `POST /v1/api-keys/rotate` requires an existing authenticated `operator` key, so the first key cannot be created through HTTP. After running `npm run db:migrate` (which seeds the default self-hosted tenant `00000000-0000-4000-8000-000000000001`), mint and persist an initial `operator` key once using the existing `apps/control-plane` and `packages/db` exports:
+
+```bash
+npx tsx -e "
+import { generateApiKey, loadControlPlaneConfig } from './apps/control-plane/src/index.ts';
+import { createDbPool, DEFAULT_SELF_HOSTED_TENANT_ID, insertApiKeyRecord } from './packages/db/src/index.ts';
+(async () => {
+  const cfg = loadControlPlaneConfig();
+  const pool = createDbPool(cfg.databaseUrl);
+  try {
+    const key = generateApiKey(cfg.apiKeyPepper);
+    const saved = await insertApiKeyRecord(pool, {
+      tenantId: DEFAULT_SELF_HOSTED_TENANT_ID,
+      keyPrefix: key.keyPrefix,
+      keyHash: key.keyHash,
+      role: 'operator',
+      label: 'initial-operator',
+    });
+    console.log({ keyId: saved.keyId, keyPrefix: saved.keyPrefix, apiKey: key.plaintextKey });
+  } finally {
+    await pool.end();
+  }
+})();
+"
+```
+
+Save the printed `apiKey` value securely—PostgreSQL persists only `key_prefix` and the peppered HMAC-SHA256 `key_hash`, so the plaintext key cannot be retrieved again. Subsequent keys can be rotated or revoked over `/v1/api-keys/rotate` and `/v1/api-keys/{id}/revoke`. (Running `npm run test:api:integration` verifies API behavior in ephemeral test schemas and does not provision a reusable key.)
+
+3. **Start the API:**
 
 ```bash
 npm run api:start
