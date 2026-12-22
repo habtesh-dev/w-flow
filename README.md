@@ -227,6 +227,15 @@ npm run test:settler:testnet
 npm run test:keeper:testnet
 ```
 
+Read-only historical Testnet evidence verifier (no keys, secrets, Docker, or Stellar transactions submitted; runs mocked validation unit tests via `npm run test:verify:unit`):
+
+```bash
+npm run verify:testnet
+npm run test:verify:unit
+```
+
+`npm run verify:testnet` checks the local pinned `WFlowVault` v1 Wasm digest (`target/wasm32v1-none/release/wflow_vault.wasm` against [`contracts/wflow-vault/wasm-manifest.json`](contracts/wflow-vault/wasm-manifest.json)), verifies the primary clean-clone Testnet contract (`CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY`) and its on-chain Wasm hash via read-only Soroban RPC, confirms all six recorded clean-clone Testnet transaction hashes return `HTTP 200` with `successful: true` on Testnet Horizon, and checks the documented evidence arithmetic (`25 + 15 = 40 XLM` attributed/swept; `5 XLM` bare deposit quarantined per documented demo evidence). **Limitations:** this command is strictly read-only—it fails closed if the local compiled Wasm artifact is missing, does not infer application-level quarantine or settlement behavior solely from Horizon transaction success responses, and does not reproduce the full live end-to-end application demo (use `npm run demo:testnet` to run a live end-to-end demo).
+
 ---
 
 ## Security Boundaries & Current Limitations

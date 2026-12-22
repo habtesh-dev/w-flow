@@ -16,6 +16,7 @@
     "build": "tsc",
     "db:migrate": "tsx scripts/db-migrate.ts",
     "demo:testnet": "npm run db:migrate && npm run test:settler:testnet",
+    "verify:testnet": "tsx scripts/verify-testnet.ts",
     "indexer:start": "tsx apps/indexer/src/main.ts",
     "indexer:backfill": "tsx scripts/backfill-events.ts",
     "settler:start": "tsx apps/settler/src/main.ts",
@@ -35,7 +36,8 @@
     "test:keeper:integration": "tsx --test apps/keeper/test/keeper.integration.test.ts",
     "test:keeper:testnet": "tsx --test apps/keeper/test/keeper.testnet.test.ts",
     "test:api:unit": "tsx --test apps/control-plane/test/control-plane.unit.test.ts",
-    "test:api:integration": "tsx --test apps/control-plane/test/control-plane.integration.test.ts"
+    "test:api:integration": "tsx --test apps/control-plane/test/control-plane.integration.test.ts",
+    "test:verify:unit": "tsx --test scripts/verify-testnet.test.ts"
   },
   "dependencies": {
     "@stellar/stellar-sdk": "17.5.0",
