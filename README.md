@@ -35,7 +35,7 @@ Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKe
 |---|---|---|
 | `contracts/wflow-vault` | Immutable Rust/Soroban `WFlowVault` v1 contract | On-chain auth enforcement |
 | `packages/core` | Zero-I/O TypeScript domain, CAP-84 codecs, exact `bigint` `u64`/`i128`, state machines, reconciliation | None |
-| `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0005`, including `0005_security_reconciliation_hardening.sql`), advisory locks, repositories | None |
+| `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0006`, including `0005_security_reconciliation_hardening.sql` and `0006_vault_resume_backfill_guard.sql`), advisory locks, repositories | None |
 | `apps/indexer` | Read-only Stellar RPC event ingestion, attribution, quarantine, backfill | None (enforced at boot) |
 | `apps/settler` | Multi-vault recovery-first settlement worker & pluggable `VaultSigner` | Sweeper role only (Admin/Pauser forbidden) |
 | `apps/keeper` | Read-only safety monitor, multi-provider consensus checks, reconciliation & audited resume guard | None (enforced at boot) |
@@ -66,7 +66,7 @@ All contracts below run the exact immutable `WFlowVault` v1 Wasm pinned in [`con
 
 ### Prerequisites
 
-- Node.js `>= 22.12.0` (pinned target: Node.js 24 LTS in `.nvmrc`)
+- Node.js `^22.12.0 || >=24.0.0 <26.0.0` (excludes Node 23; recommended: Node.js 24 LTS in `.nvmrc`)
 - Docker Desktop (runs PostgreSQL `16.16` via `docker-compose.yml`)
 - Optional (only needed to recompile the Rust contract): Rust `1.100.1` (`wasm32v1-none`) and Stellar CLI `30.0.1` (`rust-toolchain.toml`)
 
@@ -79,7 +79,7 @@ npm install
 npm run demo:testnet
 ```
 
-`npm run demo:testnet` runs `npm run db:migrate` (applying PostgreSQL migrations `0001`–`0005`, including `0005_security_reconciliation_hardening.sql`) and executes the live Stellar Testnet end-to-end verification using disposable in-memory Friendbot accounts (reusing the pinned `WFlowVault` v1 Wasm already live on Testnet, so no Rust toolchain or manual key setup is required).
+`npm run demo:testnet` runs `npm run db:migrate` (applying PostgreSQL migrations `0001`–`0006`, including `0005_security_reconciliation_hardening.sql` and `0006_vault_resume_backfill_guard.sql`) and executes the live Stellar Testnet end-to-end verification using disposable in-memory Friendbot accounts (reusing the pinned `WFlowVault` v1 Wasm already live on Testnet, so no Rust toolchain or manual key setup is required).
 
 ### What Judges Will Observe & How to Verify
 
@@ -117,7 +117,8 @@ Start the API after applying migrations (`npm run db:migrate`) and setting `CONT
 npm run api:start
 ```
 
-- **Deployment Modes & Proxy Trust:** Set `CONTROL_PLANE_DEPLOYMENT_MODE=self_hosted` (default loopback bind, default tenant) or `hosted` (multi-tenant isolation). Non-loopback binds in `hosted` mode require trusted TLS proxy mode (`CONTROL_PLANE_TRUST_TLS_PROXY=true`) behind a TLS-terminating reverse proxy. Whenever `CONTROL_PLANE_TRUST_TLS_PROXY=true`, `CONTROL_PLANE_TRUSTED_PROXY_IPS` is mandatory and must list the exact canonical IPv4/IPv6 addresses of the direct reverse-proxy peers (exact IPs only, no CIDR; missing or empty allowlists fail closed at startup), and `CONTROL_PLANE_TRUSTED_PROXY_HOPS` (`>= 1`) must match the actual proxy chain appending to `X-Forwarded-For`.
+- **Deployment Modes & Proxy Trust:** Set `CONTROL_PLANE_DEPLOYMENT_MODE=self_hosted` (default loopback bind, default tenant) or `hosted` (multi-tenant isolation). Non-loopback binds in `hosted` mode require trusted TLS proxy mode (`CONTROL_PLANE_TRUST_TLS_PROXY=true`) behind a TLS-terminating reverse proxy. Whenever `CONTROL_PLANE_TRUST_TLS_PROXY=true`, `CONTROL_PLANE_TRUSTED_PROXY_IPS` is mandatory and must list the exact IPv4/IPv6 addresses of the direct reverse-proxy peers (exact IPs only, no CIDR or IPv6 `%zone` identifiers; expanded IPv6 and IPv4-mapped IPv6 forms are canonicalized per RFC 5952; missing or empty allowlists fail closed at startup), and `CONTROL_PLANE_TRUSTED_PROXY_HOPS` (`>= 1`) must match the actual proxy chain appending to `X-Forwarded-For`.
+- **Rate Limiting & Shared-NAT Cooldown Scope:** `ControlPlaneRateLimiter` and `InFlightAuthLimiter` enforce bounded per-process in-memory limits and do not share state across multiple replicas (multi-replica deployments must enforce global limits at an upstream gateway or shared store). Failed authentication attempts with syntactically valid `wflow_k_...` tokens trigger a bounded per-IP cooldown (`CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX` per window, default `60s`) to prevent PostgreSQL lookup amplification; missing-header traffic and valid authenticated tenants are isolated in separate maps so they cannot trigger it.
 - **OpenAPI Specification:** [`apps/control-plane/openapi.yaml`](apps/control-plane/openapi.yaml).
 - **Numeric Precision:** All `u64` (`muxedId`, `expectedNonce`, `ledger`) and `i128` (`amountStroops`) values are returned as canonical base-10 decimal strings.
 

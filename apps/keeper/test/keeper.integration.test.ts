@@ -3,10 +3,11 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { Keypair, Networks } from '@stellar/stellar-sdk';
 import {
   type ContractId,
+  type DecodedChainEvent,
   type HexSha256,
   InvariantViolationError,
   type WFlowVaultInfo,
@@ -17,13 +18,19 @@ import {
   parseI128,
   parseLedgerSeq,
   parseNonNegativeI128,
+  parsePositiveI128,
   parseU64,
+  validateEventId,
 } from '../../../packages/core/src/index.js';
 import {
   SettlerConflictError,
+  authorizeAuditedFilterReset,
+  commitIndexedPage,
   createDbLogger,
   createDbPool,
+  discoverMonitoredStreams,
   getSettlementVaultById,
+  getStreamCheckpoint,
   loadDbEnv,
   recordAuditedRescueReconciliation,
   recordControlledOperatorVaultResume,
@@ -47,6 +54,37 @@ const SAC_C = parseContractId('CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2
 const SAC_B_C = parseContractId('CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75');
 const UNCONFIGURED_SAC_C = parseContractId('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA');
 const NET_ID_HEX = parseHexSha256(crypto.createHash('sha256').update(TESTNET, 'utf8').digest('hex'));
+
+async function getBackendPid(client: PoolClient): Promise<number> {
+  const res = await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  return res.rows[0]!.pid;
+}
+
+/**
+ * Deterministically wait until PostgreSQL reports the target backend PID is actively
+ * waiting on a Lock (`pg_stat_activity.wait_event_type = 'Lock'`). Avoids flaky blind sleeps.
+ */
+async function waitForBackendLockWait(
+  pool: Pool,
+  targetPid: number,
+  timeoutMs = 5_000,
+): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const res = await pool.query<{ wait_event_type: string | null; wait_event: string | null }>(
+      `SELECT wait_event_type, wait_event
+       FROM pg_stat_activity
+       WHERE pid = $1`,
+      [targetPid],
+    );
+    const row = res.rows[0];
+    if (row?.wait_event_type === 'Lock') {
+      return row.wait_event ?? 'Lock';
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  throw new Error(`Timed out waiting for backend PID ${targetPid} to enter PostgreSQL Lock wait`);
+}
 
 class ControllableKeeperRpcProvider implements KeeperRpcProvider {
   readonly providerId: string;
@@ -1182,6 +1220,682 @@ describe('apps/keeper PostgreSQL 16.16 integration tests (Phase 3E)', () => {
         assert.equal(resumed.newStatus, 'ACTIVE');
       } finally {
         client.release();
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('Final Hardening (SEC-L1, SEC-L4, ARCH-02): enforces DB backfill trigger, serializes concurrent resume vs filter reset without ACTIVE+BACKFILLING, and deduplicates identical uncleared rescue audit rows', async () => {
+    const fx = await createFixture();
+    try {
+      const rpcClient = new ConsensusKeeperRpcClient([fx.primaryRpc]);
+
+      // --- Part 1 (ARCH-02): Repeated Keeper ticks on same uncleared rescue deduplicate audit_logs ---
+      fx.primaryRpc.totalRescued = 5_000_000n;
+      fx.primaryRpc.balance = 15_000_000n;
+      fx.primaryRpc.sweepNonce = 1n;
+      fx.primaryRpc.ledger = 1011n;
+
+      const rescue1BatchId = crypto.randomUUID();
+      const rescue1SweepId = 'c1'.repeat(32);
+      await fx.pool.query(
+        `INSERT INTO chain_events (
+           event_id, vault_id, stream_kind, contract_id, event_type,
+           ledger, ledger_closed_at, tx_hash, to_address, amount_stroops,
+           sweep_id, sweep_nonce, token_contract_id, raw_payload
+         ) VALUES ('1011-0', $1, 'VAULT_CONTRACT', $2, 'wflow_rescue', 1011, now(), $3, $4, 5000000, $5, 0, $6, '{}'::jsonb)`,
+        [fx.vaultId, VAULT_C, 'd1'.repeat(32), fx.treasuryG, rescue1SweepId, SAC_C],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_batches (
+           sweep_batch_id, vault_id, sac_contract_id, destination_address,
+           expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+           state, confirmed_ledger, vault_event_id
+         ) VALUES ($1, $2, $3, $4, 0, $5, 5000000, TRUE, TRUE, 'CONFIRMED', 1011, '1011-0')`,
+        [rescue1BatchId, fx.vaultId, SAC_C, fx.treasuryG, rescue1SweepId],
+      );
+      await fx.pool.query(
+        `UPDATE indexer_checkpoints SET last_processed_ledger = 1011, last_chain_ledger = 1011 WHERE vault_id = $1`,
+        [fx.vaultId],
+      );
+
+      // Tick 1: halts vault, creates 1 audit row, produces valid post-halt MATCH run1
+      const t1 = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(t1.vaultStatus, 'HALTED');
+      assert.equal(t1.reconciliationStatus, 'MATCH');
+      assert.ok(t1.alerts.some((a) => a.code === 'UNRECONCILED_RESCUE_DETECTED'));
+      const run1Id = t1.tokenReconciliations[0]!.runId!;
+
+      const haltSeqAfterT1 = (
+        await fx.pool.query<{ halt_seq: string }>(
+          'SELECT halt_seq::text FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        )
+      ).rows[0]!.halt_seq;
+
+      // Tick 2 on exact same uncleared rescue: MUST stay HALTED, keep emitting CRITICAL alert,
+      // preserve halt_seq, and NOT spam a duplicate VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE row!
+      const t2 = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(t2.vaultStatus, 'HALTED');
+      assert.ok(t2.alerts.some((a) => a.code === 'UNRECONCILED_RESCUE_DETECTED'));
+
+      const auditCountAfterT2 = (
+        await fx.pool.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt
+           FROM audit_logs
+           WHERE resource_id = $1 AND action = 'VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE'`,
+          [fx.vaultId],
+        )
+      ).rows[0]!.cnt;
+      assert.equal(auditCountAfterT2, '1');
+
+      const haltSeqAfterT2 = (
+        await fx.pool.query<{ halt_seq: string }>(
+          'SELECT halt_seq::text FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        )
+      ).rows[0]!.halt_seq;
+      assert.equal(haltSeqAfterT2, haltSeqAfterT1);
+
+      // Now a SECOND distinct rescue is indexed while Rescue #1 is still uncleared:
+      // fingerprint changes -> MUST advance halt_seq, invalidate prior verification, and add 2nd audit row!
+      fx.primaryRpc.totalRescued = 7_000_000n;
+      fx.primaryRpc.balance = 13_000_000n;
+      fx.primaryRpc.sweepNonce = 2n;
+      fx.primaryRpc.ledger = 1012n;
+
+      const rescue2BatchId = crypto.randomUUID();
+      const rescue2SweepId = 'c2'.repeat(32);
+      await fx.pool.query(
+        `INSERT INTO chain_events (
+           event_id, vault_id, stream_kind, contract_id, event_type,
+           ledger, ledger_closed_at, tx_hash, to_address, amount_stroops,
+           sweep_id, sweep_nonce, token_contract_id, raw_payload
+         ) VALUES ('1012-0', $1, 'VAULT_CONTRACT', $2, 'wflow_rescue', 1012, now(), $3, $4, 2000000, $5, 1, $6, '{}'::jsonb)`,
+        [fx.vaultId, VAULT_C, 'd2'.repeat(32), fx.treasuryG, rescue2SweepId, SAC_C],
+      );
+      await fx.pool.query(
+        `INSERT INTO sweep_batches (
+           sweep_batch_id, vault_id, sac_contract_id, destination_address,
+           expected_nonce, sweep_id, amount_stroops, is_rescue, reconstructed_from_chain,
+           state, confirmed_ledger, vault_event_id
+         ) VALUES ($1, $2, $3, $4, 1, $5, 2000000, TRUE, TRUE, 'CONFIRMED', 1012, '1012-0')`,
+        [rescue2BatchId, fx.vaultId, SAC_C, fx.treasuryG, rescue2SweepId],
+      );
+      await fx.pool.query(
+        `UPDATE indexer_checkpoints SET last_processed_ledger = 1012, last_chain_ledger = 1012 WHERE vault_id = $1`,
+        [fx.vaultId],
+      );
+
+      const t3 = await inspectAndReconcileVault({
+        pool: fx.pool,
+        rpcClient,
+        vault: await fx.loadVault(),
+        config: fx.config,
+      });
+      assert.equal(t3.vaultStatus, 'HALTED');
+      assert.equal(t3.reconciliationStatus, 'MATCH');
+      const run2Id = t3.tokenReconciliations[0]!.runId!;
+      assert.notEqual(run2Id, run1Id);
+
+      const auditCountAfterT3 = (
+        await fx.pool.query<{ cnt: string }>(
+          `SELECT COUNT(*)::text AS cnt
+           FROM audit_logs
+           WHERE resource_id = $1 AND action = 'VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE'`,
+          [fx.vaultId],
+        )
+      ).rows[0]!.cnt;
+      assert.equal(auditCountAfterT3, '2');
+
+      const haltSeqAfterT3 = (
+        await fx.pool.query<{ halt_seq: string }>(
+          'SELECT halt_seq::text FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        )
+      ).rows[0]!.halt_seq;
+      assert.ok(BigInt(haltSeqAfterT3) > BigInt(haltSeqAfterT2));
+
+      // Clear both rescues using distinct post-rescue MATCH runs so we can test SEC-L4 & SEC-L1
+      const c1 = await fx.pool.connect();
+      const c2 = await fx.pool.connect();
+      try {
+        // Produce one more fresh MATCH run so each rescue batch has a unique reconciliation run (A-02)
+        const t4 = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        const run3Id = t4.tokenReconciliations[0]!.runId!;
+        assert.notEqual(run3Id, run2Id);
+
+        await recordAuditedRescueReconciliation(c1, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue1BatchId,
+          operatorId: 'op-sec',
+          note: 'Rescue #1 cleared',
+          reconciliationRunId: run2Id,
+        });
+        await recordAuditedRescueReconciliation(c1, {
+          vaultId: fx.vaultId,
+          sweepBatchId: rescue2BatchId,
+          operatorId: 'op-sec',
+          note: 'Rescue #2 cleared',
+          reconciliationRunId: run3Id,
+        });
+
+        // --- Part 2 (SEC-L4): Direct SQL PostgreSQL trigger blocks HALTED -> ACTIVE while BACKFILLING ---
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'BACKFILLING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+
+        await assert.rejects(
+          () =>
+            fx.pool.query(
+              `UPDATE vaults SET status = 'ACTIVE', halt_reason = NULL WHERE vault_id = $1`,
+              [fx.vaultId],
+            ),
+          (err: unknown) =>
+            typeof err === 'object' &&
+            err !== null &&
+            'code' in err &&
+            (err as { code: string }).code === '23514' &&
+            /BACKFILLING/.test(String((err as { message?: string }).message)),
+        );
+
+        // Restore stream to RUNNING -> now test Part 3 (SEC-L1) deterministic concurrency!
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'RUNNING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+
+        const streams = await discoverMonitoredStreams(fx.pool);
+        const sacStream = streams.find(
+          (s) => s.vaultId === fx.vaultId && s.streamKind === 'SAC_TOKEN',
+        )!;
+        assert.ok(sacStream);
+
+        const c2Pid = await getBackendPid(c2);
+
+        // --- Part 3A (SEC-L1): Interleaving A — FilterReset locks first, Resume runs concurrently ---
+        let signalFilterResetInTx!: () => void;
+        let releaseFilterResetTx!: () => void;
+        const filterResetInTx = new Promise<void>((r) => {
+          signalFilterResetInTx = r;
+        });
+        const filterResetGate = new Promise<void>((r) => {
+          releaseFilterResetTx = r;
+        });
+
+        const filterResetPromise = authorizeAuditedFilterReset(c1, {
+          stream: sacStream,
+          operatorId: 'op-indexer',
+          reason: 'Concurrent filter reset interleaving A',
+          fromLedger: parseLedgerSeq('1010'),
+          toLedger: parseLedgerSeq('1012'),
+          beforeCommitHook: async () => {
+            signalFilterResetInTx();
+            await filterResetGate;
+          },
+        });
+        await filterResetInTx;
+
+        // Start operator resume on separate connection c2; wait deterministically until
+        // PostgreSQL reports c2 blocked on vaults FOR UPDATE, then release c1!
+        const concurrentResumePromise = recordControlledOperatorVaultResume(c2, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-keeper',
+          reason: 'Concurrent resume while filter reset commits BACKFILLING',
+          reconciliationRunId: run3Id,
+        });
+        await waitForBackendLockWait(fx.pool, c2Pid);
+        releaseFilterResetTx();
+
+        const resetCp = await filterResetPromise;
+        assert.equal(resetCp.status, 'BACKFILLING');
+
+        await assert.rejects(
+          () => concurrentResumePromise,
+          (err: unknown) =>
+            err instanceof SettlerConflictError && /backfilling=1/.test(err.message),
+        );
+
+        // Assert safe post-condition: HALTED + BACKFILLING (never ACTIVE + BACKFILLING)
+        const stateAfterA = await fx.pool.query<{ v_status: string; cp_status: string }>(
+          `SELECT v.status AS v_status, ic.status AS cp_status
+           FROM vaults v
+           JOIN indexer_checkpoints ic ON ic.vault_id = v.vault_id AND ic.stream_kind = 'SAC_TOKEN'
+           WHERE v.vault_id = $1`,
+          [fx.vaultId],
+        );
+        assert.equal(stateAfterA.rows[0]?.v_status, 'HALTED');
+        assert.equal(stateAfterA.rows[0]?.cp_status, 'BACKFILLING');
+
+        // --- Part 3B (SEC-L1): Interleaving B — Resume locks first, FilterReset runs concurrently ---
+        // Restore stream to RUNNING so Resume is legitimately eligible
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'RUNNING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+
+        let signalResumeInTx!: () => void;
+        let releaseResumeTx!: () => void;
+        const resumeInTx = new Promise<void>((r) => {
+          signalResumeInTx = r;
+        });
+        const resumeGate = new Promise<void>((r) => {
+          releaseResumeTx = r;
+        });
+
+        const resumeFirstPromise = recordControlledOperatorVaultResume(c1, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-keeper',
+          reason: 'Concurrent resume interleaving B',
+          reconciliationRunId: run3Id,
+          beforeCommitHook: async () => {
+            signalResumeInTx();
+            await resumeGate;
+          },
+        });
+        await resumeInTx;
+
+        const filterResetSecondPromise = authorizeAuditedFilterReset(c2, {
+          stream: sacStream,
+          operatorId: 'op-indexer',
+          reason: 'Concurrent filter reset right after resume',
+          fromLedger: parseLedgerSeq('1010'),
+          toLedger: parseLedgerSeq('1012'),
+        });
+        await waitForBackendLockWait(fx.pool, c2Pid);
+        releaseResumeTx();
+
+        const resumedB = await resumeFirstPromise;
+        assert.equal(resumedB.newStatus, 'ACTIVE');
+        const resetB = await filterResetSecondPromise;
+        assert.equal(resetB.status, 'BACKFILLING');
+
+        // Because authorizeAuditedFilterReset locks vaults FOR UPDATE and halts an ACTIVE vault,
+        // the final state is HALTED (FILTER_RESET_BACKFILL_REQUIRED) + BACKFILLING — NEVER ACTIVE + BACKFILLING!
+        const stateAfterB = await fx.pool.query<{
+          v_status: string;
+          halt_reason: string | null;
+          cp_status: string;
+        }>(
+          `SELECT v.status AS v_status, v.halt_reason, ic.status AS cp_status
+           FROM vaults v
+           JOIN indexer_checkpoints ic ON ic.vault_id = v.vault_id AND ic.stream_kind = 'SAC_TOKEN'
+           WHERE v.vault_id = $1`,
+          [fx.vaultId],
+        );
+        assert.equal(stateAfterB.rows[0]?.v_status, 'HALTED');
+        assert.equal(stateAfterB.rows[0]?.halt_reason, 'FILTER_RESET_BACKFILL_REQUIRED');
+        assert.equal(stateAfterB.rows[0]?.cp_status, 'BACKFILLING');
+
+        // --- Part 4 (SEC-L4 Positive): Legitimate recovery succeeds once stream returns to RUNNING ---
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints
+           SET status = 'RUNNING'
+           WHERE vault_id = $1 AND stream_kind = 'SAC_TOKEN'`,
+          [fx.vaultId],
+        );
+        const tFinal = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(tFinal.reconciliationStatus, 'MATCH');
+        const finalRunId = tFinal.tokenReconciliations[0]!.runId!;
+
+        const resumedFinal = await recordControlledOperatorVaultResume(c1, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-sec-lead',
+          reason: 'Backfill complete, fresh post-halt MATCH confirmed',
+          reconciliationRunId: finalRunId,
+        });
+        assert.equal(resumedFinal.newStatus, 'ACTIVE');
+      } finally {
+        c1.release();
+        c2.release();
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
+
+  it('DIFF-01: eliminates deadlock between commitIndexedPage and recordControlledOperatorVaultResume across both orderings, plain transfers, and aborted rollbacks', async () => {
+    const fx = await createFixture();
+    try {
+      const rpcClient = new ConsensusKeeperRpcClient([fx.primaryRpc]);
+
+      // Align checkpoint filter_fingerprint with canonical discoverMonitoredStreams descriptor
+      const streams = await discoverMonitoredStreams(fx.pool);
+      const sacStream = streams.find(
+        (s) => s.vaultId === fx.vaultId && s.streamKind === 'SAC_TOKEN',
+      )!;
+      assert.ok(sacStream);
+      await fx.pool.query(
+        `UPDATE indexer_checkpoints
+         SET filter_fingerprint = $4
+         WHERE vault_id = $1 AND stream_kind = $2 AND target_contract_id = $3`,
+        [sacStream.vaultId, sacStream.streamKind, sacStream.targetContractId, sacStream.expectedFilterFingerprint],
+      );
+
+      // Helper: put vault into a resumable HALTED state with fresh post-halt MATCH run
+      const prepareResumableHaltedVault = async (haltReason: string): Promise<string> => {
+        await fx.pool.query(
+          `UPDATE vaults
+           SET status = 'HALTED',
+               halt_reason = $2,
+               halted_at = now(),
+               halt_seq = nextval('wflow_security_event_seq'),
+               updated_at = now()
+           WHERE vault_id = $1`,
+          [fx.vaultId, haltReason],
+        );
+        const r = await inspectAndReconcileVault({
+          pool: fx.pool,
+          rpcClient,
+          vault: await fx.loadVault(),
+          config: fx.config,
+        });
+        assert.equal(r.reconciliationStatus, 'MATCH');
+        return r.tokenReconciliations[0]!.runId!;
+      };
+
+      const makeClawbackEvent = (id: string, ledger: bigint, txHex: string): DecodedChainEvent => ({
+        streamKind: 'SAC_TOKEN',
+        eventType: 'clawback',
+        eventId: validateEventId(id),
+        pagingToken: id,
+        contractId: SAC_C,
+        ledger: parseLedgerSeq(ledger),
+        ledgerClosedAt: new Date().toISOString(),
+        txHash: parseHexSha256(txHex),
+        assetDescriptor: 'native',
+        from: VAULT_C,
+        amount: parsePositiveI128('1000000'),
+      });
+
+      const makeTransferEvent = (id: string, ledger: bigint, txHex: string): DecodedChainEvent => ({
+        streamKind: 'SAC_TOKEN',
+        eventType: 'transfer',
+        eventId: validateEventId(id),
+        pagingToken: id,
+        contractId: SAC_C,
+        ledger: parseLedgerSeq(ledger),
+        ledgerClosedAt: new Date().toISOString(),
+        txHash: parseHexSha256(txHex),
+        assetDescriptor: 'native',
+        from: fx.adminG,
+        to: VAULT_C,
+        amount: parsePositiveI128('2000000'),
+        toMuxedId: parseU64('9007199254740999'),
+        isMuxed: true,
+        isSelfTransfer: false,
+      });
+
+      const c1 = await fx.pool.connect();
+      const c2 = await fx.pool.connect();
+      try {
+        const c2Pid = await getBackendPid(c2);
+
+        // --- Ordering 1: commitIndexedPage(clawback) locks FIRST, operator resume runs concurrently ---
+        const runId1 = await prepareResumableHaltedVault('TEST_HALT_ORDER_1');
+        const cp1 = (await getStreamCheckpoint(fx.pool, sacStream))!;
+        const clawback1 = makeClawbackEvent('1011-0', 1011n, 'e1'.repeat(32));
+
+        let signalPage1InTx!: () => void;
+        let releasePage1Tx!: () => void;
+        const page1InTx = new Promise<void>((r) => {
+          signalPage1InTx = r;
+        });
+        const page1Gate = new Promise<void>((r) => {
+          releasePage1Tx = r;
+        });
+
+        const page1Promise = commitIndexedPage(c1, {
+          stream: sacStream,
+          expectedCheckpoint: cp1,
+          rpcProviderId: 'primary',
+          events: [clawback1],
+          rawPayloadsByEventId: new Map([[clawback1.eventId, {}]]),
+          nextCursor: 'cursor-1011',
+          nextProcessedLedger: parseLedgerSeq('1011'),
+          nextEventId: clawback1.eventId,
+          observedChainLedger: parseLedgerSeq('1011'),
+          beforeCommitHook: async () => {
+            signalPage1InTx();
+            await page1Gate;
+          },
+        });
+        await page1InTx;
+
+        // c2 attempts resume while c1 holds vaults FOR NO KEY UPDATE + indexer_checkpoints FOR UPDATE.
+        // c2 MUST block on vaults (no 40P01 deadlock!), then observe CLAWBACK_HALTED after c1 commits.
+        const resume1Promise = recordControlledOperatorVaultResume(c2, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-diff01',
+          reason: 'Concurrent resume while clawback page commits',
+          reconciliationRunId: runId1,
+        });
+        await waitForBackendLockWait(fx.pool, c2Pid);
+        releasePage1Tx();
+
+        const page1Res = await page1Promise;
+        assert.equal(page1Res.insertedEventCount, 1);
+        assert.deepEqual(page1Res.haltedVaultReasons, ['CLAWBACK_HALTED']);
+
+        await assert.rejects(
+          () => resume1Promise,
+          (err: unknown) =>
+            (err instanceof SettlerConflictError || err instanceof InvariantViolationError) &&
+            (err as { code?: string }).code !== '40P01',
+        );
+
+        const vAfter1 = await fx.pool.query<{ status: string; halt_reason: string | null }>(
+          'SELECT status, halt_reason FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        );
+        assert.equal(vAfter1.rows[0]?.status, 'HALTED');
+        assert.equal(vAfter1.rows[0]?.halt_reason, 'CLAWBACK_HALTED');
+
+        // --- Ordering 2: operator resume locks FIRST, commitIndexedPage(clawback) runs concurrently ---
+        // Adjust on-chain mock balance for clawback1 (20M - 1M = 19M) and advance ledger to 1011
+        fx.primaryRpc.balance = 19_000_000n;
+        fx.primaryRpc.ledger = 1011n;
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints SET last_processed_ledger = 1011, last_chain_ledger = 1011
+           WHERE vault_id = $1 AND stream_kind = 'VAULT_CONTRACT'`,
+          [fx.vaultId],
+        );
+        const runId2 = await prepareResumableHaltedVault('TEST_HALT_ORDER_2');
+        const cp2 = (await getStreamCheckpoint(fx.pool, sacStream))!;
+        const clawback2 = makeClawbackEvent('1012-0', 1012n, 'e2'.repeat(32));
+
+        let signalResume2InTx!: () => void;
+        let releaseResume2Tx!: () => void;
+        const resume2InTx = new Promise<void>((r) => {
+          signalResume2InTx = r;
+        });
+        const resume2Gate = new Promise<void>((r) => {
+          releaseResume2Tx = r;
+        });
+
+        const resume2Promise = recordControlledOperatorVaultResume(c1, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-diff01',
+          reason: 'Concurrent resume before clawback2 page',
+          reconciliationRunId: runId2,
+          beforeCommitHook: async () => {
+            signalResume2InTx();
+            await resume2Gate;
+          },
+        });
+        await resume2InTx;
+
+        // c2 commits clawback2 while c1 holds vaults FOR UPDATE + indexer_checkpoints FOR SHARE.
+        // c2 MUST block on vaults FOR NO KEY UPDATE (no 40P01 deadlock!) then commit cleanly after c1.
+        const page2Promise = commitIndexedPage(c2, {
+          stream: sacStream,
+          expectedCheckpoint: cp2,
+          rpcProviderId: 'primary',
+          events: [clawback2],
+          rawPayloadsByEventId: new Map([[clawback2.eventId, {}]]),
+          nextCursor: 'cursor-1012',
+          nextProcessedLedger: parseLedgerSeq('1012'),
+          nextEventId: clawback2.eventId,
+          observedChainLedger: parseLedgerSeq('1012'),
+        });
+        await waitForBackendLockWait(fx.pool, c2Pid);
+        releaseResume2Tx();
+
+        const resumed2 = await resume2Promise;
+        assert.equal(resumed2.newStatus, 'ACTIVE');
+        const page2Res = await page2Promise;
+        assert.equal(page2Res.insertedEventCount, 1);
+        assert.deepEqual(page2Res.haltedVaultReasons, ['CLAWBACK_HALTED']);
+
+        const vAfter2 = await fx.pool.query<{ status: string; halt_reason: string | null }>(
+          'SELECT status, halt_reason FROM vaults WHERE vault_id = $1',
+          [fx.vaultId],
+        );
+        assert.equal(vAfter2.rows[0]?.status, 'HALTED');
+        assert.equal(vAfter2.rows[0]?.halt_reason, 'CLAWBACK_HALTED');
+
+        // --- Ordering 3: operator resume locks FIRST, plain transfer page runs concurrently (FK FOR KEY SHARE path) ---
+        fx.primaryRpc.balance = 18_000_000n;
+        fx.primaryRpc.ledger = 1012n;
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints SET last_processed_ledger = 1012, last_chain_ledger = 1012
+           WHERE vault_id = $1 AND stream_kind = 'VAULT_CONTRACT'`,
+          [fx.vaultId],
+        );
+        const runId3 = await prepareResumableHaltedVault('TEST_HALT_ORDER_3');
+        const cp3 = (await getStreamCheckpoint(fx.pool, sacStream))!;
+        const transfer3 = makeTransferEvent('1013-0', 1013n, 'e3'.repeat(32));
+
+        let signalResume3InTx!: () => void;
+        let releaseResume3Tx!: () => void;
+        const resume3InTx = new Promise<void>((r) => {
+          signalResume3InTx = r;
+        });
+        const resume3Gate = new Promise<void>((r) => {
+          releaseResume3Tx = r;
+        });
+
+        const resume3Promise = recordControlledOperatorVaultResume(c1, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-diff01',
+          reason: 'Concurrent resume before plain transfer page',
+          reconciliationRunId: runId3,
+          beforeCommitHook: async () => {
+            signalResume3InTx();
+            await resume3Gate;
+          },
+        });
+        await resume3InTx;
+
+        const page3Promise = commitIndexedPage(c2, {
+          stream: sacStream,
+          expectedCheckpoint: cp3,
+          rpcProviderId: 'primary',
+          events: [transfer3],
+          rawPayloadsByEventId: new Map([[transfer3.eventId, {}]]),
+          nextCursor: 'cursor-1013',
+          nextProcessedLedger: parseLedgerSeq('1013'),
+          nextEventId: transfer3.eventId,
+          observedChainLedger: parseLedgerSeq('1013'),
+        });
+        await waitForBackendLockWait(fx.pool, c2Pid);
+        releaseResume3Tx();
+
+        const resumed3 = await resume3Promise;
+        assert.equal(resumed3.newStatus, 'ACTIVE');
+        const page3Res = await page3Promise;
+        assert.equal(page3Res.insertedDepositCount, 1);
+
+        // --- Rollback verification: aborted clawback page rolls back cleanly while resume succeeds ---
+        fx.primaryRpc.balance = 20_000_000n; // 18M + 2M transfer3
+        fx.primaryRpc.ledger = 1013n;
+        await fx.pool.query(
+          `UPDATE indexer_checkpoints SET last_processed_ledger = 1013, last_chain_ledger = 1013
+           WHERE vault_id = $1 AND stream_kind = 'VAULT_CONTRACT'`,
+          [fx.vaultId],
+        );
+        const runId4 = await prepareResumableHaltedVault('TEST_HALT_ROLLBACK');
+        const cp4 = (await getStreamCheckpoint(fx.pool, sacStream))!;
+        const abortedClawback = makeClawbackEvent('1014-0', 1014n, 'e4'.repeat(32));
+
+        let signalAbortInTx!: () => void;
+        let releaseAbortTx!: () => void;
+        const abortInTx = new Promise<void>((r) => {
+          signalAbortInTx = r;
+        });
+        const abortGate = new Promise<void>((r) => {
+          releaseAbortTx = r;
+        });
+
+        const abortedPagePromise = commitIndexedPage(c1, {
+          stream: sacStream,
+          expectedCheckpoint: cp4,
+          rpcProviderId: 'primary',
+          events: [abortedClawback],
+          rawPayloadsByEventId: new Map([[abortedClawback.eventId, {}]]),
+          nextCursor: 'cursor-1014',
+          nextProcessedLedger: parseLedgerSeq('1014'),
+          nextEventId: abortedClawback.eventId,
+          observedChainLedger: parseLedgerSeq('1014'),
+          beforeCommitHook: async () => {
+            signalAbortInTx();
+            await abortGate;
+            throw new Error('SIMULATED_CRASH_BEFORE_COMMIT');
+          },
+        });
+        await abortInTx;
+
+        const resumeAfterAbortPromise = recordControlledOperatorVaultResume(c2, {
+          vaultId: fx.vaultId,
+          operatorId: 'op-diff01',
+          reason: 'Resume waiting behind aborted clawback page',
+          reconciliationRunId: runId4,
+        });
+        await waitForBackendLockWait(fx.pool, c2Pid);
+        releaseAbortTx();
+
+        await assert.rejects(() => abortedPagePromise, /SIMULATED_CRASH_BEFORE_COMMIT/);
+        const resumedAfterAbort = await resumeAfterAbortPromise;
+        assert.equal(resumedAfterAbort.newStatus, 'ACTIVE');
+
+        // Confirm zero partial state from aborted clawback page
+        const abortedEv = await fx.pool.query(
+          "SELECT 1 FROM chain_events WHERE event_id = '1014-0'",
+        );
+        assert.equal(abortedEv.rows.length, 0);
+        const cpAfterAbort = (await getStreamCheckpoint(fx.pool, sacStream))!;
+        assert.equal(cpAfterAbort.lastProcessedLedger, 1013n);
+      } finally {
+        c1.release();
+        c2.release();
       }
     } finally {
       await fx.cleanup();

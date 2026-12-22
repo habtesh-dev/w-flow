@@ -22,9 +22,11 @@ import {
   getMaxIndexedVaultNonce,
   getSettlementVaultById,
   getTokenAccountingSummary,
+  getUnreconciledRescueFingerprint,
   getVaultIndexerActivitySnapshot,
   getVaultSettlerActivitySnapshot,
   haltVaultForKeeperSafety,
+  isIndexedUnreconciledRescueAlreadyHalted,
   listAllVaultTokensForKeeper,
   recordKeeperHealthCheckOnly,
   recordPreflightHealthAndReconciliation,
@@ -542,20 +544,43 @@ export async function inspectAndReconcileVault(params: {
       let rescueDetected = false;
       if (unreconciledRescue) {
         rescueDetected = true;
-        await haltWithAlert(
-          'OUT_OF_BAND_RESCUE_RECONCILIATION_REQUIRED',
-          'VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE',
-          'UNRECONCILED_RESCUE_DETECTED',
-          `Unreconciled ${unreconciledRescue.kind} requires explicit audited operator clearance before resume`,
-          {
-            kind: unreconciledRescue.kind,
-            sweepBatchId: unreconciledRescue.sweepBatchId,
-            eventId: unreconciledRescue.eventId,
-            sweepId: unreconciledRescue.sweepId,
-            nonce: unreconciledRescue.expectedNonce?.toString(10) ?? null,
-          },
-          true,
+        const rescueFingerprint = await getUnreconciledRescueFingerprint(
+          client,
+          freshVault.vaultId,
         );
+        const alreadyHaltedForSameRescue = await isIndexedUnreconciledRescueAlreadyHalted(
+          client,
+          freshVault.vaultId,
+          rescueFingerprint,
+        );
+        const rescueDetails = {
+          kind: unreconciledRescue.kind,
+          sweepBatchId: unreconciledRescue.sweepBatchId,
+          eventId: unreconciledRescue.eventId,
+          sweepId: unreconciledRescue.sweepId,
+          nonce: unreconciledRescue.expectedNonce?.toString(10) ?? null,
+          rescueFingerprint,
+        };
+        if (alreadyHaltedForSameRescue) {
+          // ARCH-02: Vault is already HALTED with halt_seq strictly past this exact rescue
+          // incident; preserve halt_seq and avoid duplicate audit_logs spam while keeping
+          // the vault HALTED, rescueDetected=true, and emitting the CRITICAL alert.
+          alerts.push({
+            severity: 'CRITICAL',
+            code: 'UNRECONCILED_RESCUE_DETECTED',
+            message: `Unreconciled ${unreconciledRescue.kind} requires explicit audited operator clearance before resume`,
+            details: rescueDetails,
+          });
+        } else {
+          await haltWithAlert(
+            'OUT_OF_BAND_RESCUE_RECONCILIATION_REQUIRED',
+            'VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE',
+            'UNRECONCILED_RESCUE_DETECTED',
+            `Unreconciled ${unreconciledRescue.kind} requires explicit audited operator clearance before resume`,
+            rescueDetails,
+            true,
+          );
+        }
       }
 
       // 6. Accounting reconciliation across all configured vault tokens

@@ -8,7 +8,10 @@ import type { HexSha256 } from '../../../packages/core/src/index.js';
 import { createDbPool } from '../../../packages/db/src/index.js';
 import { type ControlPlaneConfig, loadControlPlaneConfig } from './config.js';
 import { ControlPlaneRateLimiter, InFlightAuthLimiter } from './rate-limit.js';
-import { REQUIRED_CONTROL_PLANE_MIGRATION, createControlPlaneServer } from './server.js';
+import {
+  checkRequiredControlPlaneMigrations,
+  createControlPlaneServer,
+} from './server.js';
 
 export class ControlPlaneStartupError extends Error {
   constructor(message: string) {
@@ -87,21 +90,18 @@ export async function verifyControlPlaneDatabaseReadiness(pool: Pool): Promise<v
     );
   }
 
-  let res: { rows: Array<{ version: string }> };
+  let check: { readonly ready: boolean; readonly missing: readonly string[] };
   try {
-    res = await pool.query<{ version: string }>(
-      'SELECT version FROM schema_migrations WHERE version = $1',
-      [REQUIRED_CONTROL_PLANE_MIGRATION],
-    );
+    check = await checkRequiredControlPlaneMigrations(pool);
   } catch (err) {
     throw new ControlPlaneStartupError(
       `schema_migrations table unavailable during Control-Plane startup (run npm run db:migrate first): ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
-  if (res.rows.length === 0) {
+  if (!check.ready) {
     throw new ControlPlaneStartupError(
-      `Required migration ${REQUIRED_CONTROL_PLANE_MIGRATION} is not applied; run npm run db:migrate before starting apps/control-plane`,
+      `Required migration(s) missing (${check.missing.join(', ')}); run npm run db:migrate before starting apps/control-plane`,
     );
   }
 }

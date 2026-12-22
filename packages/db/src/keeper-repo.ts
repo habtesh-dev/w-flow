@@ -163,6 +163,133 @@ export async function listAllVaultTokensForKeeper(
   }));
 }
 
+export interface UnreconciledRescueFingerprint {
+  readonly batchCount: number;
+  readonly unreconciledEventCount: number;
+  readonly latestBatchCreatedSeq: string | null;
+  readonly latestBatchId: string | null;
+  readonly latestEventId: string | null;
+}
+
+/**
+ * Compute a deterministic fingerprint across ALL currently unreconciled rescue batches
+ * and unmatched `wflow_rescue` chain_events for a vault (ARCH-02).
+ * Any newly indexed rescue changes the fingerprint, ensuring Keeper advances `halt_seq`
+ * and logs a fresh audit entry while avoiding repetitive audit spam for the exact same
+ * already-halted incident awaiting operator clearance.
+ */
+export async function getUnreconciledRescueFingerprint(
+  queryable: Pool | PoolClient,
+  vaultId: string,
+): Promise<UnreconciledRescueFingerprint> {
+  const batchRes = await queryable.query<{
+    cnt: string;
+    latest_created_seq: string | null;
+    latest_batch_id: string | null;
+  }>(
+    `SELECT COUNT(*)::text AS cnt,
+            MAX(created_seq)::text AS latest_created_seq,
+            (SELECT sweep_batch_id
+             FROM sweep_batches
+             WHERE vault_id = $1 AND is_rescue = TRUE AND last_reconciled_at IS NULL
+             ORDER BY created_seq DESC, sweep_batch_id DESC
+             LIMIT 1) AS latest_batch_id
+     FROM sweep_batches
+     WHERE vault_id = $1 AND is_rescue = TRUE AND last_reconciled_at IS NULL`,
+    [vaultId],
+  );
+
+  const evRes = await queryable.query<{
+    cnt: string;
+    latest_event_id: string | null;
+  }>(
+    `SELECT COUNT(*)::text AS cnt,
+            MAX(ce.event_id) AS latest_event_id
+     FROM chain_events ce
+     LEFT JOIN sweep_batches sb
+       ON sb.vault_id = ce.vault_id
+      AND sb.sweep_id = ce.sweep_id
+      AND sb.is_rescue = TRUE
+      AND sb.last_reconciled_at IS NOT NULL
+     WHERE ce.vault_id = $1
+       AND ce.event_type = 'wflow_rescue'
+       AND sb.sweep_batch_id IS NULL`,
+    [vaultId],
+  );
+
+  return {
+    batchCount: Number(batchRes.rows[0]?.cnt ?? '0'),
+    unreconciledEventCount: Number(evRes.rows[0]?.cnt ?? '0'),
+    latestBatchCreatedSeq: batchRes.rows[0]?.latest_created_seq ?? null,
+    latestBatchId: batchRes.rows[0]?.latest_batch_id ?? null,
+    latestEventId: evRes.rows[0]?.latest_event_id ?? null,
+  };
+}
+
+/**
+ * Determine whether an indexed unreconciled rescue has already been halted and audited
+ * with the exact same rescue fingerprint and `halt_seq > latestBatchCreatedSeq` (ARCH-02).
+ * Returns `true` ONLY when safe to skip redundant re-halting/audit logging on subsequent
+ * Keeper ticks for the exact same unresolved incident.
+ */
+export async function isIndexedUnreconciledRescueAlreadyHalted(
+  queryable: Pool | PoolClient,
+  vaultId: string,
+  fingerprint: UnreconciledRescueFingerprint,
+): Promise<boolean> {
+  const vRes = await queryable.query<{
+    status: string;
+    halt_reason: string | null;
+    halt_seq: string | null;
+  }>(
+    `SELECT status, halt_reason, halt_seq::text
+     FROM vaults
+     WHERE vault_id = $1`,
+    [vaultId],
+  );
+  const v = vRes.rows[0];
+  if (
+    !v ||
+    v.status !== 'HALTED' ||
+    v.halt_reason !== 'OUT_OF_BAND_RESCUE_RECONCILIATION_REQUIRED' ||
+    v.halt_seq === null
+  ) {
+    return false;
+  }
+
+  if (
+    fingerprint.latestBatchCreatedSeq !== null &&
+    BigInt(v.halt_seq) <= BigInt(fingerprint.latestBatchCreatedSeq)
+  ) {
+    return false;
+  }
+
+  const auditRes = await queryable.query<{ details: Record<string, unknown> | null }>(
+    `SELECT details
+     FROM audit_logs
+     WHERE resource_type = 'vault'
+       AND resource_id = $1
+       AND action = 'VAULT_HALTED_KEEPER_UNRECONCILED_RESCUE'
+     ORDER BY created_at DESC, id DESC
+     LIMIT 1`,
+    [vaultId],
+  );
+  const lastFp = auditRes.rows[0]?.details?.['rescueFingerprint'] as
+    | Partial<UnreconciledRescueFingerprint>
+    | undefined;
+  if (!lastFp) {
+    return false;
+  }
+
+  return (
+    lastFp.batchCount === fingerprint.batchCount &&
+    lastFp.unreconciledEventCount === fingerprint.unreconciledEventCount &&
+    lastFp.latestBatchCreatedSeq === fingerprint.latestBatchCreatedSeq &&
+    lastFp.latestBatchId === fingerprint.latestBatchId &&
+    lastFp.latestEventId === fingerprint.latestEventId
+  );
+}
+
 /**
  * Inspect indexer checkpoint health, missing streams, ledger lag, and checkpoint staleness.
  */
@@ -171,7 +298,19 @@ export async function getVaultIndexerActivitySnapshot(
   vaultId: string,
   observedChainLedger: LedgerSeq | null = null,
   nowMs: number = Date.now(),
+  options: { readonly lockCheckpointsForShare?: boolean } = {},
 ): Promise<VaultIndexerActivitySnapshot> {
+  const lockShare = options.lockCheckpointsForShare === true;
+  if (lockShare) {
+    await queryable.query(
+      `SELECT id
+       FROM vault_tokens
+       WHERE vault_id = $1 AND index_enabled = TRUE
+       ORDER BY sac_contract_id ASC
+       FOR SHARE`,
+      [vaultId],
+    );
+  }
   const tokenCountRes = await queryable.query<{ count: string }>(
     `SELECT COUNT(*)::text AS count
      FROM vault_tokens
@@ -193,7 +332,7 @@ export async function getVaultIndexerActivitySnapshot(
             last_error, updated_at
      FROM indexer_checkpoints
      WHERE vault_id = $1
-     ORDER BY stream_kind ASC, target_contract_id ASC`,
+     ORDER BY stream_kind ASC, target_contract_id ASC${lockShare ? '\n     FOR SHARE' : ''}`,
     [vaultId],
   );
 
@@ -531,6 +670,8 @@ export async function recordControlledOperatorVaultResume(
     readonly maxHealthAgeSeconds?: number;
     readonly maxReconAgeSeconds?: number;
     readonly nowMs?: number;
+    /** Optional hook executed inside the transaction right before COMMIT (concurrency tests). */
+    readonly beforeCommitHook?: (tx: PoolClient) => Promise<void>;
   },
 ): Promise<ControlledVaultResumeResult> {
   const operatorId = params.operatorId.trim();
@@ -799,8 +940,12 @@ export async function recordControlledOperatorVaultResume(
       );
     }
 
-    // 9. Block resume if indexer streams are missing, halted, or backfilling (REV-06)
-    const idxSnap = await getVaultIndexerActivitySnapshot(tx, params.vaultId, null);
+    // 9. Block resume if indexer streams are missing, halted, or backfilling (REV-06, SEC-L1).
+    //    Lock vault_tokens and indexer_checkpoints FOR SHARE in canonical order (after vaults FOR UPDATE)
+    //    so concurrent authorizeAuditedFilterReset() or stream-status changes serialize cleanly.
+    const idxSnap = await getVaultIndexerActivitySnapshot(tx, params.vaultId, null, nowMs, {
+      lockCheckpointsForShare: true,
+    });
     if (
       idxSnap.missingStreamCount > 0 ||
       idxSnap.haltedStreams.length > 0 ||
@@ -849,6 +994,10 @@ export async function recordControlledOperatorVaultResume(
         resumedAt: resumedAt.toISOString(),
       },
     );
+
+    if (params.beforeCommitHook) {
+      await params.beforeCommitHook(tx);
+    }
 
     return {
       vaultId: params.vaultId,

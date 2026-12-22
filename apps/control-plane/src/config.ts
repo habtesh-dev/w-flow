@@ -130,29 +130,142 @@ function isLoopbackHost(host: string): boolean {
   return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
 }
 
+function parseIpv6ToHextets(ip: string): number[] | null {
+  if (ip.includes('%')) {
+    return null;
+  }
+
+  let work = ip.toLowerCase();
+  const lastColon = work.lastIndexOf(':');
+  if (lastColon === -1) {
+    return null;
+  }
+
+  // Handle embedded dotted-quad IPv4 tail (e.g. ::ffff:10.0.0.5 or 0:0:0:0:0:ffff:10.0.0.5)
+  const tail = work.slice(lastColon + 1);
+  if (tail.includes('.')) {
+    if (!net.isIPv4(tail)) {
+      return null;
+    }
+    const octets = tail.split('.').map((o) => Number(o));
+    if (octets.length !== 4 || octets.some((o) => !Number.isInteger(o) || o < 0 || o > 255)) {
+      return null;
+    }
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    work = `${work.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const parts = work.split('::');
+  if (parts.length > 2) {
+    return null;
+  }
+
+  const parseSide = (side: string): number[] | null => {
+    if (side.length === 0) return [];
+    const segs = side.split(':');
+    const nums: number[] = [];
+    for (const seg of segs) {
+      if (!/^[0-9a-f]{1,4}$/.test(seg)) {
+        return null;
+      }
+      nums.push(Number.parseInt(seg, 16));
+    }
+    return nums;
+  };
+
+  if (parts.length === 1) {
+    const full = parseSide(parts[0]!);
+    return full && full.length === 8 ? full : null;
+  }
+
+  const left = parseSide(parts[0]!);
+  const right = parseSide(parts[1]!);
+  if (!left || !right) {
+    return null;
+  }
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1) {
+    return null;
+  }
+  return [...left, ...new Array<number>(missing).fill(0), ...right];
+}
+
+function formatCanonicalIpv6(hextets: readonly number[]): string {
+  // Unify all IPv4-mapped IPv6 forms (::ffff:10.0.0.5, 0:0:0:0:0:ffff:10.0.0.5, ::ffff:0a00:0005)
+  if (
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0xffff
+  ) {
+    const hi = hextets[6]!;
+    const lo = hextets[7]!;
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+
+  // RFC 5952 §4.2: compress the longest leftmost run of >= 2 consecutive zero hextets
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+
+  for (let i = 0; i < 8; i += 1) {
+    if (hextets[i] === 0) {
+      if (curStart === -1) {
+        curStart = i;
+        curLen = 1;
+      } else {
+        curLen += 1;
+      }
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+
+  const hex = hextets.map((h) => h.toString(16));
+  if (bestLen < 2) {
+    return hex.join(':');
+  }
+
+  const prefix = hex.slice(0, bestStart).join(':');
+  const suffix = hex.slice(bestStart + bestLen).join(':');
+  return `${prefix}::${suffix}`;
+}
+
 /**
- * Normalize an IP literal by trimming whitespace, stripping the IPv4-mapped IPv6 prefix
- * (`::ffff:127.0.0.1` -> `127.0.0.1`), and lowercasing IPv6 hex digits.
- * Returns empty string for empty input.
- *
- * Note (REV-05): Expanded non-canonical IPv6 literals (e.g. `2001:0db8::1`) and link-local
- * zone identifiers (e.g. `fe80::1%eth0`) are NOT canonicalized; configure exact canonical
- * IPv4 or RFC 5952 compressed IPv6 addresses. Non-matching peer forms fail closed to `peerIp`.
+ * Normalize an IP literal to canonical form:
+ * - Rejects IPv6 zone identifiers (`%...`) fail-closed (returns `''`) so spoofed or
+ *   interface-scoped zone suffixes can never be trusted in proxy allowlists or `X-Forwarded-For`.
+ * - Preserves canonical IPv4 addresses (`net.isIPv4`).
+ * - Canonicalizes all IPv6 forms per RFC 5952 (lowercase hex, stripped leading zeros,
+ *   longest-leftmost `::` zero-run compression of length >= 2).
+ * - Unifies all IPv4-mapped IPv6 encodings (`::ffff:10.0.0.5`, `0:0:0:0:0:ffff:10.0.0.5`,
+ *   `::ffff:0a00:0005`) into canonical dotted-quad IPv4 (`10.0.0.5`).
+ * - Returns `''` for empty or unparseable inputs.
  */
 export function normalizeIpAddress(raw: string | undefined): string {
   if (!raw) return '';
-  let trimmed = raw.trim();
-  if (trimmed.length === 0) return '';
-  if (trimmed.toLowerCase().startsWith('::ffff:')) {
-    const v4Candidate = trimmed.slice('::ffff:'.length);
-    if (net.isIPv4(v4Candidate)) {
-      trimmed = v4Candidate;
-    }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.includes('%')) return '';
+  if (net.isIPv4(trimmed)) {
+    return trimmed;
   }
   if (net.isIPv6(trimmed)) {
-    trimmed = trimmed.toLowerCase();
+    const hextets = parseIpv6ToHextets(trimmed);
+    if (!hextets) {
+      return '';
+    }
+    return formatCanonicalIpv6(hextets);
   }
-  return trimmed;
+  return '';
 }
 
 function parseTrustedProxyIpsEnv(raw: unknown): readonly string[] {

@@ -25,10 +25,12 @@ import {
   type ControlPlaneConfig,
   ControlPlaneRateLimiter,
   type ControlPlaneServiceHandle,
+  ControlPlaneStartupError,
   InFlightAuthLimiter,
   generateApiKey,
   loadDefaultPinnedWasmHash,
   startControlPlaneService,
+  verifyControlPlaneDatabaseReadiness,
 } from '../src/index.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -255,7 +257,7 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
     return { pool, handle, logLines, schemaName, cleanup };
   }
 
-  it('serves /health/live and /health/ready, and reports 503 when migration 0004 is absent', async () => {
+  it('serves /health/live and /health/ready, and fails closed when migration 0004, 0005, or 0006 is absent (ARCH-01)', async () => {
     const fx = await createServerFixture();
     try {
       const live = await apiFetch(fx.handle.baseUrl, '/health/live', {
@@ -272,13 +274,38 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
       assert.equal(ready.status, 200);
       assert.equal(ready.body['status'], 'ready');
 
-      // Remove 0004 record from schema_migrations in this isolated test schema to verify fail-closed 503
-      await fx.pool.query(
-        "DELETE FROM schema_migrations WHERE version = '0004_control_plane_tenants.sql'",
-      );
-      const notReady = await apiFetch(fx.handle.baseUrl, '/health/ready');
-      assert.equal(notReady.status, 503);
-      assert.equal(notReady.body['reason'], 'REQUIRED_MIGRATION_MISSING');
+      // Test removing each critical security/schema migration (0005, 0006, 0004) in this isolated
+      // schema and verifying BOTH /health/ready (503) and startup readiness fail closed!
+      for (const version of [
+        '0005_security_reconciliation_hardening.sql',
+        '0006_vault_resume_backfill_guard.sql',
+        '0004_control_plane_tenants.sql',
+      ]) {
+        const saved = await fx.pool.query<{ sha256: string; applied_at: Date }>(
+          'SELECT sha256, applied_at FROM schema_migrations WHERE version = $1',
+          [version],
+        );
+        assert.equal(saved.rows.length, 1);
+
+        await fx.pool.query('DELETE FROM schema_migrations WHERE version = $1', [version]);
+        const notReady = await apiFetch(fx.handle.baseUrl, '/health/ready');
+        assert.equal(notReady.status, 503);
+        assert.equal(notReady.body['reason'], 'REQUIRED_MIGRATION_MISSING');
+
+        await assert.rejects(
+          () => verifyControlPlaneDatabaseReadiness(fx.pool),
+          (err: unknown) =>
+            err instanceof ControlPlaneStartupError && err.message.includes(version),
+        );
+
+        await fx.pool.query(
+          'INSERT INTO schema_migrations (version, sha256, applied_at) VALUES ($1, $2, $3)',
+          [version, saved.rows[0]!.sha256, saved.rows[0]!.applied_at],
+        );
+        const restored = await apiFetch(fx.handle.baseUrl, '/health/ready');
+        assert.equal(restored.status, 200);
+        assert.equal(restored.body['status'], 'ready');
+      }
     } finally {
       await fx.cleanup();
     }
