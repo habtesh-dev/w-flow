@@ -506,12 +506,38 @@ export async function transitionCheckpointStatus(
   });
 }
 
+function collectOrderedAffectedVaultIds(
+  stream: MonitoredStreamDescriptor,
+  events: readonly DecodedChainEvent[],
+): readonly string[] {
+  if (events.length === 0) {
+    return [];
+  }
+  const vaultIds = new Set<string>([stream.vaultId]);
+  return [...vaultIds].sort((a, b) => a.localeCompare(b));
+}
+
+function pageContainsVaultMutatingEvent(events: readonly DecodedChainEvent[]): boolean {
+  return events.some(
+    (ev) =>
+      ev.eventType === 'clawback' ||
+      ev.eventType === 'wflow_pause' ||
+      ev.eventType === 'wflow_sweep' ||
+      ev.eventType === 'wflow_rescue',
+  );
+}
+
 /**
  * Atomically commit a fully decoded RPC page of events, derived deposits, vault state effects,
  * and checkpoint compare-and-swap advancement in ONE PostgreSQL transaction.
  *
  * Mandatory Safeguards:
  * - Must be invoked on the PoolClient already holding pg_try_advisory_lock(deriveStreamLockKey).
+ * - Enforces canonical lock order (DIFF-01): acquires parent `vaults` row lock(s) in deterministic
+ *   vault_id order BEFORE `indexer_checkpoints FOR UPDATE` whenever events will update `vaults`
+ *   (`FOR NO KEY UPDATE`) or insert FK-referencing rows into `chain_events`/`deposits`
+ *   (`FOR KEY SHARE`), eliminating deadlocks with `recordControlledOperatorVaultResume()` and
+ *   migration 0006's `trg_vaults_block_resume_while_backfilling`.
  * - Verifies expected persisted checkpoint inside the transaction (FOR UPDATE + full CAS WHERE)
  *   and rolls back completely on any mismatch (never relies on SQL GREATEST alone).
  * - Never marks a competing submitted batch FAILED_TERMINAL or unlinks its deposits on wflow_rescue;
@@ -541,7 +567,35 @@ export async function commitIndexedPage(
     );
   }
 
+  const affectedVaultIds = collectOrderedAffectedVaultIds(stream, events);
+  const hasVaultMutation = pageContainsVaultMutatingEvent(events);
+
   return withClientTransaction(client, async (tx) => {
+    // 0. Canonical lock order (DIFF-01): lock affected parent vault row(s) in deterministic
+    //    vault_id order BEFORE locking indexer_checkpoints FOR UPDATE.
+    //    - Vault-mutating events (clawback, wflow_pause, wflow_sweep, wflow_rescue): FOR NO KEY UPDATE
+    //      (matches subsequent UPDATE vaults without lock upgrade and serializes with FOR UPDATE).
+    //    - Non-vault-mutating events (transfer, mint): FOR KEY SHARE (matches subsequent FK check
+    //      on chain_events/deposits inserts without blocking concurrent transfers on other streams,
+    //      while still serializing cleanly ahead of FOR UPDATE on vaults).
+    //    - Empty pages (events.length === 0): skip vault lock entirely (no vaults touch or FK insert).
+    if (affectedVaultIds.length > 0) {
+      await tx.query(
+        hasVaultMutation
+          ? `SELECT vault_id
+             FROM vaults
+             WHERE vault_id = ANY($1::uuid[])
+             ORDER BY vault_id ASC
+             FOR NO KEY UPDATE`
+          : `SELECT vault_id
+             FROM vaults
+             WHERE vault_id = ANY($1::uuid[])
+             ORDER BY vault_id ASC
+             FOR KEY SHARE`,
+        [affectedVaultIds],
+      );
+    }
+
     // 1. Lock and verify expected persisted checkpoint inside TX (Compare-and-Swap pre-check)
     const lockRes = await tx.query<RawCheckpointRow>(
       `SELECT vault_id, stream_kind, target_contract_id, filter_fingerprint,

@@ -165,7 +165,7 @@ export async function listAllVaultTokensForKeeper(
 
 export interface UnreconciledRescueFingerprint {
   readonly batchCount: number;
-  readonly eventOnlyCount: number;
+  readonly unreconciledEventCount: number;
   readonly latestBatchCreatedSeq: string | null;
   readonly latestBatchId: string | null;
   readonly latestEventId: string | null;
@@ -219,7 +219,7 @@ export async function getUnreconciledRescueFingerprint(
 
   return {
     batchCount: Number(batchRes.rows[0]?.cnt ?? '0'),
-    eventOnlyCount: Number(evRes.rows[0]?.cnt ?? '0'),
+    unreconciledEventCount: Number(evRes.rows[0]?.cnt ?? '0'),
     latestBatchCreatedSeq: batchRes.rows[0]?.latest_created_seq ?? null,
     latestBatchId: batchRes.rows[0]?.latest_batch_id ?? null,
     latestEventId: evRes.rows[0]?.latest_event_id ?? null,
@@ -283,7 +283,7 @@ export async function isIndexedUnreconciledRescueAlreadyHalted(
 
   return (
     lastFp.batchCount === fingerprint.batchCount &&
-    lastFp.eventOnlyCount === fingerprint.eventOnlyCount &&
+    lastFp.unreconciledEventCount === fingerprint.unreconciledEventCount &&
     lastFp.latestBatchCreatedSeq === fingerprint.latestBatchCreatedSeq &&
     lastFp.latestBatchId === fingerprint.latestBatchId &&
     lastFp.latestEventId === fingerprint.latestEventId

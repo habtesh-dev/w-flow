@@ -66,7 +66,7 @@ All contracts below run the exact immutable `WFlowVault` v1 Wasm pinned in [`con
 
 ### Prerequisites
 
-- Node.js `>= 22.12.0` and `< 26.0.0` (recommended: Node.js 24 LTS in `.nvmrc`)
+- Node.js `^22.12.0 || >=24.0.0 <26.0.0` (excludes Node 23; recommended: Node.js 24 LTS in `.nvmrc`)
 - Docker Desktop (runs PostgreSQL `16.16` via `docker-compose.yml`)
 - Optional (only needed to recompile the Rust contract): Rust `1.100.1` (`wasm32v1-none`) and Stellar CLI `30.0.1` (`rust-toolchain.toml`)
 
