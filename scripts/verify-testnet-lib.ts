@@ -76,9 +76,12 @@ export const DOCUMENTED_DEMO_EVIDENCE: DocumentedDemoEvidence = {
   expectedAttributedAndSweptTotalStroops: 40n * STROOPS_PER_XLM,
 };
 
+export type VerificationCheckStatus = 'PASS' | 'FAIL' | 'SKIPPED';
+
 export interface VerificationCheckResult {
   readonly id: string;
   readonly label: string;
+  readonly status: VerificationCheckStatus;
   readonly passed: boolean;
   readonly detail: string;
 }
@@ -86,6 +89,7 @@ export interface VerificationCheckResult {
 export interface VerifyTestnetReport {
   readonly allPassed: boolean;
   readonly passedCount: number;
+  readonly skippedCount: number;
   readonly failedCount: number;
   readonly checks: readonly VerificationCheckResult[];
 }
@@ -165,12 +169,16 @@ function parseWasmManifest(raw: unknown): WasmManifest {
   };
 }
 
-export async function verifyPinnedWasmArtifact(options: {
+export interface PinnedManifestVerificationResult {
+  readonly check: VerificationCheckResult;
+  readonly manifest: WasmManifest | null;
+}
+
+export async function verifyPinnedWasmManifest(options: {
   readonly repoRoot: string;
   readonly manifestPath?: string;
-  readonly wasmPathOverride?: string;
   readonly expectedWasmSha256?: string;
-}): Promise<VerificationCheckResult> {
+}): Promise<PinnedManifestVerificationResult> {
   const expectedDigest = (options.expectedWasmSha256 ?? EXPECTED_WASM_SHA256).toLowerCase();
   const manifestPath =
     options.manifestPath ??
@@ -182,22 +190,67 @@ export async function verifyPinnedWasmArtifact(options: {
     manifest = parseWasmManifest(JSON.parse(manifestText) as unknown);
   } catch (err) {
     return {
-      id: 'wasm_integrity',
-      label: 'Pinned WFlowVault v1 Wasm integrity',
-      passed: false,
-      detail: `Failed to read/parse manifest at ${manifestPath}: ${describeUnknownError(err)}`,
+      manifest: null,
+      check: {
+        id: 'manifest_integrity',
+        label: 'Pinned WFlowVault v1 Wasm manifest',
+        status: 'FAIL',
+        passed: false,
+        detail: `Failed to read/parse manifest at ${manifestPath}: ${describeUnknownError(err)}`,
+      },
     };
   }
 
   if (manifest.expectedWasmSha256 !== expectedDigest) {
     return {
-      id: 'wasm_integrity',
-      label: 'Pinned WFlowVault v1 Wasm integrity',
-      passed: false,
-      detail: `Manifest expectedWasmSha256 (${manifest.expectedWasmSha256}) differs from expected (${expectedDigest})`,
+      manifest: null,
+      check: {
+        id: 'manifest_integrity',
+        label: 'Pinned WFlowVault v1 Wasm manifest',
+        status: 'FAIL',
+        passed: false,
+        detail: `Manifest expectedWasmSha256 (${manifest.expectedWasmSha256}) differs from expected (${expectedDigest})`,
+      },
     };
   }
 
+  return {
+    manifest,
+    check: {
+      id: 'manifest_integrity',
+      label: 'Pinned WFlowVault v1 Wasm manifest',
+      status: 'PASS',
+      passed: true,
+      detail: `Manifest pins SHA-256 ${manifest.expectedWasmSha256} (${manifest.expectedWasmSizeBytes} bytes, path ${manifest.wasmPath})`,
+    },
+  };
+}
+
+function isEnoentError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'ENOENT'
+  );
+}
+
+export async function verifyLocalWasmBinary(options: {
+  readonly repoRoot: string;
+  readonly manifest: WasmManifest | null;
+  readonly wasmPathOverride?: string;
+}): Promise<VerificationCheckResult> {
+  if (options.manifest === null) {
+    return {
+      id: 'local_wasm_integrity',
+      label: 'Local WFlowVault v1 Wasm binary integrity',
+      status: 'FAIL',
+      passed: false,
+      detail: 'Cannot verify local Wasm binary because pinned manifest validation failed',
+    };
+  }
+
+  const manifest = options.manifest;
   const wasmPath =
     options.wasmPathOverride ?? path.resolve(options.repoRoot, manifest.wasmPath);
 
@@ -205,39 +258,80 @@ export async function verifyPinnedWasmArtifact(options: {
   try {
     wasmBytes = await readFile(wasmPath);
   } catch (err) {
+    if (isEnoentError(err)) {
+      return {
+        id: 'local_wasm_integrity',
+        label: 'Local WFlowVault v1 Wasm binary integrity',
+        status: 'SKIPPED',
+        passed: false,
+        detail:
+          `Local Wasm binary not present at ${manifest.wasmPath} ` +
+          '(target/ is gitignored on a fresh clone; build with Rust to verify local binary). ' +
+          'Local binary was NOT verified.',
+      };
+    }
     return {
-      id: 'wasm_integrity',
-      label: 'Pinned WFlowVault v1 Wasm integrity',
+      id: 'local_wasm_integrity',
+      label: 'Local WFlowVault v1 Wasm binary integrity',
+      status: 'FAIL',
       passed: false,
-      detail: `Pinned Wasm artifact missing or unreadable at ${wasmPath}: ${describeUnknownError(err)}`,
+      detail: `Failed to read local Wasm binary at ${wasmPath}: ${describeUnknownError(err)}`,
     };
   }
 
   const actualSha256 = createHash('sha256').update(wasmBytes).digest('hex');
-  if (actualSha256 !== expectedDigest) {
+  if (actualSha256 !== manifest.expectedWasmSha256) {
     return {
-      id: 'wasm_integrity',
-      label: 'Pinned WFlowVault v1 Wasm integrity',
+      id: 'local_wasm_integrity',
+      label: 'Local WFlowVault v1 Wasm binary integrity',
+      status: 'FAIL',
       passed: false,
-      detail: `SHA-256 mismatch for ${wasmPath}: expected ${expectedDigest}, got ${actualSha256}`,
+      detail: `SHA-256 mismatch for ${wasmPath}: expected ${manifest.expectedWasmSha256}, got ${actualSha256}`,
     };
   }
 
   if (wasmBytes.length !== manifest.expectedWasmSizeBytes) {
     return {
-      id: 'wasm_integrity',
-      label: 'Pinned WFlowVault v1 Wasm integrity',
+      id: 'local_wasm_integrity',
+      label: 'Local WFlowVault v1 Wasm binary integrity',
+      status: 'FAIL',
       passed: false,
       detail: `Size mismatch for ${wasmPath}: expected ${manifest.expectedWasmSizeBytes} bytes, got ${wasmBytes.length} bytes`,
     };
   }
 
   return {
-    id: 'wasm_integrity',
-    label: 'Pinned WFlowVault v1 Wasm integrity',
+    id: 'local_wasm_integrity',
+    label: 'Local WFlowVault v1 Wasm binary integrity',
+    status: 'PASS',
     passed: true,
-    detail: `SHA-256 ${actualSha256} (${wasmBytes.length} bytes) matches pinned manifest at ${manifest.wasmPath}`,
+    detail: `Local binary SHA-256 ${actualSha256} (${wasmBytes.length} bytes) matches pinned manifest at ${manifest.wasmPath}`,
   };
+}
+
+export async function verifyPinnedWasmArtifact(options: {
+  readonly repoRoot: string;
+  readonly manifestPath?: string;
+  readonly wasmPathOverride?: string;
+  readonly expectedWasmSha256?: string;
+}): Promise<VerificationCheckResult> {
+  const manifestResult = await verifyPinnedWasmManifest({
+    repoRoot: options.repoRoot,
+    ...(options.manifestPath !== undefined ? { manifestPath: options.manifestPath } : {}),
+    ...(options.expectedWasmSha256 !== undefined
+      ? { expectedWasmSha256: options.expectedWasmSha256 }
+      : {}),
+  });
+  if (manifestResult.manifest === null) {
+    return manifestResult.check;
+  }
+  return verifyLocalWasmBinary({
+    repoRoot: options.repoRoot,
+    manifest: manifestResult.manifest,
+    ...(options.wasmPathOverride !== undefined
+      ? { wasmPathOverride: options.wasmPathOverride }
+      : {}),
+  });
 }
 
 export async function verifyPrimaryTestnetContract(options: {
@@ -252,16 +346,32 @@ export async function verifyPrimaryTestnetContract(options: {
   const sorobanRpcUrl = options.sorobanRpcUrl ?? DEFAULT_SOROBAN_RPC_URL;
   const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const fetchFn: FetchLike = options.fetchFn ?? ((input, init) => fetch(input, init));
+  const checkLabel = `On-chain deployed contract & Wasm hash (${contractId})`;
 
-  let keyXdr: string;
+  if (!/^[0-9a-f]{64}$/.test(expectedDigest)) {
+    return {
+      id: 'primary_contract',
+      label: checkLabel,
+      status: 'FAIL',
+      passed: false,
+      detail: `Invalid expected Wasm SHA-256 digest: ${expectedDigest}`,
+    };
+  }
+
+  let instanceKeyXdr: string;
+  let contractCodeKeyXdr: string;
   try {
-    keyXdr = new Contract(contractId).getFootprint().toXDR('base64');
+    instanceKeyXdr = new Contract(contractId).getFootprint().toXDR('base64');
+    contractCodeKeyXdr = xdr.LedgerKey.contractCode(
+      new xdr.LedgerKeyContractCode({ hash: Buffer.from(expectedDigest, 'hex') }),
+    ).toXDR('base64');
   } catch (err) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
-      detail: `Invalid contract ID: ${describeUnknownError(err)}`,
+      detail: `Invalid contract ID or Wasm hash: ${describeUnknownError(err)}`,
     };
   }
 
@@ -277,14 +387,15 @@ export async function verifyPrimaryTestnetContract(options: {
         jsonrpc: '2.0',
         id: 1,
         method: 'getLedgerEntries',
-        params: { keys: [keyXdr] },
+        params: { keys: [instanceKeyXdr, contractCodeKeyXdr] },
       }),
       signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (err) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: `Soroban RPC request failed: ${describeUnknownError(err)}`,
     };
@@ -293,7 +404,8 @@ export async function verifyPrimaryTestnetContract(options: {
   if (!response.ok) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: `Soroban RPC returned HTTP ${response.status}`,
     };
@@ -305,7 +417,8 @@ export async function verifyPrimaryTestnetContract(options: {
   } catch (err) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: `Malformed Soroban RPC JSON response: ${describeUnknownError(err)}`,
     };
@@ -314,7 +427,8 @@ export async function verifyPrimaryTestnetContract(options: {
   if (!isPlainRecord(payload)) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: 'Malformed Soroban RPC response: expected JSON object',
     };
@@ -323,7 +437,8 @@ export async function verifyPrimaryTestnetContract(options: {
   if (payload['error'] !== undefined && payload['error'] !== null) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: `Soroban RPC returned JSON-RPC error: ${JSON.stringify(payload['error'])}`,
     };
@@ -333,7 +448,8 @@ export async function verifyPrimaryTestnetContract(options: {
   if (!isPlainRecord(result)) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: 'Malformed Soroban RPC response: missing result object',
     };
@@ -347,7 +463,8 @@ export async function verifyPrimaryTestnetContract(options: {
   ) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: 'Malformed Soroban RPC response: invalid latestLedger',
     };
@@ -357,56 +474,105 @@ export async function verifyPrimaryTestnetContract(options: {
   if (!Array.isArray(entries) || entries.length === 0) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: `Contract instance not found or archived on Stellar Testnet (latestLedger=${latestLedger})`,
     };
   }
 
-  const firstEntry = entries[0];
-  if (!isPlainRecord(firstEntry) || typeof firstEntry['xdr'] !== 'string') {
-    return {
-      id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
-      passed: false,
-      detail: 'Malformed Soroban RPC response: ledger entry missing xdr string',
-    };
+  let onChainWasmHash: string | null = null;
+  let onChainCodeHash: string | null = null;
+  let onChainCodeActualSha256: string | null = null;
+  let onChainCodeBytesLength: number | null = null;
+
+  for (const entry of entries) {
+    if (!isPlainRecord(entry) || typeof entry['xdr'] !== 'string') {
+      return {
+        id: 'primary_contract',
+        label: checkLabel,
+        status: 'FAIL',
+        passed: false,
+        detail: 'Malformed Soroban RPC response: ledger entry missing xdr string',
+      };
+    }
+
+    try {
+      const ledgerData = xdr.LedgerEntryData.fromXDR(entry['xdr'], 'base64');
+      if (ledgerData.type === 'contractData') {
+        const scVal = ledgerData.contractData.val;
+        if (scVal.type !== 'scvContractInstance') {
+          throw new Error(`Expected scvContractInstance ScVal, got ${scVal.type}`);
+        }
+        onChainWasmHash = extractExecutableWasmHashHex(scVal.instance).toLowerCase();
+      } else if (ledgerData.type === 'contractCode') {
+        const codeEntry = ledgerData.contractCode;
+        onChainCodeHash = Buffer.from(codeEntry.hash.value).toString('hex').toLowerCase();
+        const codeBytes = Buffer.from(codeEntry.code);
+        onChainCodeBytesLength = codeBytes.length;
+        onChainCodeActualSha256 = createHash('sha256').update(codeBytes).digest('hex');
+      } else {
+        throw new Error(`Unexpected ledger entry type: ${ledgerData.type}`);
+      }
+    } catch (err) {
+      return {
+        id: 'primary_contract',
+        label: checkLabel,
+        status: 'FAIL',
+        passed: false,
+        detail: `Malformed ContractInstance/ContractCode XDR: ${describeUnknownError(err)}`,
+      };
+    }
   }
 
-  let onChainWasmHash: string;
-  try {
-    const ledgerData = xdr.LedgerEntryData.fromXDR(firstEntry['xdr'], 'base64');
-    if (ledgerData.type !== 'contractData') {
-      throw new Error(`Expected contractData ledger entry, got ${ledgerData.type}`);
-    }
-    const scVal = ledgerData.contractData.val;
-    if (scVal.type !== 'scvContractInstance') {
-      throw new Error(`Expected scvContractInstance ScVal, got ${scVal.type}`);
-    }
-    onChainWasmHash = extractExecutableWasmHashHex(scVal.instance).toLowerCase();
-  } catch (err) {
+  if (onChainWasmHash === null) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
-      detail: `Malformed ContractInstance XDR: ${describeUnknownError(err)}`,
+      detail: `Contract instance not found or archived on Stellar Testnet (latestLedger=${latestLedger})`,
     };
   }
 
   if (onChainWasmHash !== expectedDigest) {
     return {
       id: 'primary_contract',
-      label: `Primary Testnet contract (${contractId})`,
+      label: checkLabel,
+      status: 'FAIL',
       passed: false,
       detail: `On-chain Wasm hash mismatch: expected ${expectedDigest}, got ${onChainWasmHash}`,
     };
   }
 
+  if (onChainCodeHash === null || onChainCodeActualSha256 === null) {
+    return {
+      id: 'primary_contract',
+      label: checkLabel,
+      status: 'FAIL',
+      passed: false,
+      detail: `On-chain ContractCode Wasm entry (${expectedDigest}) not found or archived on Stellar Testnet (latestLedger=${latestLedger})`,
+    };
+  }
+
+  if (onChainCodeHash !== expectedDigest || onChainCodeActualSha256 !== expectedDigest) {
+    return {
+      id: 'primary_contract',
+      label: checkLabel,
+      status: 'FAIL',
+      passed: false,
+      detail: `On-chain ContractCode Wasm hash mismatch: expected ${expectedDigest}, entryHash=${onChainCodeHash}, computedSha256=${onChainCodeActualSha256}`,
+    };
+  }
+
   return {
     id: 'primary_contract',
-    label: `Primary Testnet contract (${contractId})`,
+    label: checkLabel,
+    status: 'PASS',
     passed: true,
-    detail: `Contract instance live on Stellar Testnet (latestLedger=${latestLedger}), on-chain Wasm SHA-256 matches ${onChainWasmHash}`,
+    detail:
+      `Contract instance and ContractCode Wasm entry (${onChainCodeBytesLength} bytes) live on Stellar Testnet ` +
+      `(latestLedger=${latestLedger}), on-chain Wasm SHA-256 matches pinned manifest (${onChainWasmHash})`,
   };
 }
 
@@ -434,6 +600,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: `Horizon request failed: ${describeUnknownError(err)}`,
     };
@@ -443,6 +610,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: `Transaction not found on Stellar Testnet Horizon (HTTP 404)`,
     };
@@ -452,6 +620,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: `Horizon returned HTTP ${response.status}`,
     };
@@ -464,6 +633,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: `Malformed Horizon JSON response: ${describeUnknownError(err)}`,
     };
@@ -473,6 +643,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: 'Malformed Horizon response: expected JSON object',
     };
@@ -489,6 +660,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: `Malformed Horizon response: hash mismatch (received=${String(returnedHash)})`,
     };
@@ -499,6 +671,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: 'Malformed Horizon response: missing boolean successful field',
     };
@@ -508,6 +681,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: 'Transaction was recorded on Horizon with successful=false',
     };
@@ -521,6 +695,7 @@ export async function verifyHorizonTransaction(
     return {
       id: tx.id,
       label: `${tx.label} (${tx.hash})`,
+      status: 'FAIL',
       passed: false,
       detail: `Malformed Horizon response: invalid ledger (${String(ledger)})`,
     };
@@ -530,6 +705,7 @@ export async function verifyHorizonTransaction(
   return {
     id: tx.id,
     label: `${tx.label} (${tx.hash})`,
+    status: 'PASS',
     passed: true,
     detail: `HTTP ${response.status}, successful=true${ledgerSuffix}`,
   };
@@ -564,6 +740,7 @@ export function verifyDocumentedEvidenceConsistency(
     return {
       id: 'evidence_consistency',
       label: 'Documented demo evidence consistency',
+      status: 'FAIL',
       passed: false,
       detail:
         `Documented amount/arithmetic mismatch: CAP-84 deposits=${formatXlm(dep1)}+${formatXlm(dep2)}=${formatXlm(cap84Sum)}, ` +
@@ -575,6 +752,7 @@ export function verifyDocumentedEvidenceConsistency(
   return {
     id: 'evidence_consistency',
     label: 'Documented demo evidence consistency',
+    status: 'PASS',
     passed: true,
     detail:
       `CAP-84 deposits (${formatXlm(dep1)} + ${formatXlm(dep2)} = ${formatXlm(cap84Sum)}) match ` +
@@ -587,25 +765,33 @@ export function verifyDocumentedEvidenceConsistency(
 export async function runVerifyTestnet(
   options: VerifyTestnetOptions,
 ): Promise<VerifyTestnetReport> {
-  const wasmCheck = await verifyPinnedWasmArtifact({
+  const manifestResult = await verifyPinnedWasmManifest({
     repoRoot: options.repoRoot,
     ...(options.manifestPath !== undefined ? { manifestPath: options.manifestPath } : {}),
-    ...(options.wasmPathOverride !== undefined
-      ? { wasmPathOverride: options.wasmPathOverride }
-      : {}),
     ...(options.expectedWasmSha256 !== undefined
       ? { expectedWasmSha256: options.expectedWasmSha256 }
       : {}),
   });
 
+  const expectedOnChainDigest =
+    manifestResult.manifest?.expectedWasmSha256 ?? options.expectedWasmSha256;
+
   const contractCheck = await verifyPrimaryTestnetContract({
     ...(options.contractId !== undefined ? { contractId: options.contractId } : {}),
-    ...(options.expectedWasmSha256 !== undefined
-      ? { expectedWasmSha256: options.expectedWasmSha256 }
+    ...(expectedOnChainDigest !== undefined
+      ? { expectedWasmSha256: expectedOnChainDigest }
       : {}),
     ...(options.sorobanRpcUrl !== undefined ? { sorobanRpcUrl: options.sorobanRpcUrl } : {}),
     ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     ...(options.fetchFn !== undefined ? { fetchFn: options.fetchFn } : {}),
+  });
+
+  const localWasmCheck = await verifyLocalWasmBinary({
+    repoRoot: options.repoRoot,
+    manifest: manifestResult.manifest,
+    ...(options.wasmPathOverride !== undefined
+      ? { wasmPathOverride: options.wasmPathOverride }
+      : {}),
   });
 
   const txSpecs = options.transactions ?? HISTORICAL_TESTNET_TRANSACTIONS;
@@ -625,17 +811,20 @@ export async function runVerifyTestnet(
   );
 
   const checks: readonly VerificationCheckResult[] = [
-    wasmCheck,
+    manifestResult.check,
     contractCheck,
+    localWasmCheck,
     ...txChecks,
     evidenceCheck,
   ];
-  const passedCount = checks.filter((c) => c.passed).length;
-  const failedCount = checks.length - passedCount;
+  const passedCount = checks.filter((c) => c.status === 'PASS').length;
+  const skippedCount = checks.filter((c) => c.status === 'SKIPPED').length;
+  const failedCount = checks.filter((c) => c.status === 'FAIL').length;
 
   return {
     allPassed: failedCount === 0,
     passedCount,
+    skippedCount,
     failedCount,
     checks,
   };
@@ -644,20 +833,19 @@ export async function runVerifyTestnet(
 export function formatVerifyTestnetReport(report: VerifyTestnetReport): string {
   const lines: string[] = [
     'W-Flow Read-Only Stellar Testnet Verification',
-    'Scope: Local Wasm digest, read-only Soroban contract lookup, historical Horizon tx checks, and documented evidence arithmetic.',
+    'Scope: Pinned Wasm manifest, on-chain deployed contract & Wasm hash, optional local Wasm binary integrity, historical Horizon tx checks, and documented evidence arithmetic.',
     'Notice: Read-only check only — no keys required, no Testnet transactions submitted, and does NOT reproduce the full E2E application demo.',
     '',
   ];
 
   for (const check of report.checks) {
-    const status = check.passed ? 'PASS' : 'FAIL';
-    lines.push(`[${status}] ${check.label}`);
+    lines.push(`[${check.status}] ${check.label}`);
     lines.push(`       ${check.detail}`);
   }
 
   lines.push('');
   lines.push(
-    `Result: ${report.allPassed ? 'PASS' : 'FAIL'} (${report.passedCount}/${report.checks.length} checks passed, ${report.failedCount} failed)`,
+    `Result: ${report.allPassed ? 'PASS' : 'FAIL'} (${report.passedCount}/${report.checks.length} checks passed, ${report.skippedCount} skipped, ${report.failedCount} failed)`,
   );
 
   return lines.join('\n');

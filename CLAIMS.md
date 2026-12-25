@@ -4,7 +4,6 @@
 - **Repository:** https://github.com/habtesh-dev/w-flow
 - **Overview & Setup:** [README.md](README.md)
 - **Judge's Guide:** [JUDGES.md](JUDGES.md)
-- **Verified documentation baseline:** `ec308334e6c3a16ad3836da1a032e22f9dc76fc0`
 - **Network evidence:** Stellar Testnet
 - **License:** [Apache License 2.0](LICENSE)
 
@@ -76,14 +75,15 @@ All six transaction hashes were independently checked against Stellar Testnet Ho
 
 ### Read-Only Automated Evidence Verifier
 
-Run `npm run verify:testnet` (`scripts/verify-testnet.ts`) to independently check the recorded evidence without keys, secrets, Docker, or submitting any Stellar transactions:
+Run `npm run verify:testnet` (`scripts/verify-testnet.ts`) to independently check the recorded evidence without keys, secrets, Rust build, Docker, or submitting any Stellar transactions:
 
-- Calculates the SHA-256 digest of the local compiled Wasm artifact (`target/wasm32v1-none/release/wflow_vault.wasm`) against `contracts/wflow-vault/wasm-manifest.json` (`528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003`).
-- Queries Stellar Testnet Soroban RPC (read-only `getLedgerEntries`) to confirm `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` is live with the matching on-chain Wasm hash.
+- Validates the committed Wasm manifest (`contracts/wflow-vault/wasm-manifest.json`) against the pinned SHA-256 (`528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003`).
+- Queries Stellar Testnet Soroban RPC (read-only `getLedgerEntries`) to confirm `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` and its on-chain `ContractCode` Wasm entry are live and hash to the pinned manifest SHA-256.
+- Verifies the local compiled Wasm binary (`target/wasm32v1-none/release/wflow_vault.wasm`) if present on disk, failing closed on any hash or size mismatch; if absent on a fresh clone (since `target/` is gitignored), explicitly reports local binary integrity as `SKIPPED` (not verified).
 - Queries Stellar Testnet Horizon for all six historical transaction hashes above and requires `HTTP 200` with `successful: true`.
 - Checks the documented demo arithmetic (`25 + 15 = 40 XLM` attributed/swept; `5 XLM` bare deposit classified as quarantined per documented demo evidence).
 
-**Scope limitation:** `npm run verify:testnet` is strictly read-only. It fails closed if the local compiled Wasm artifact is missing, does not infer application-level quarantine or settlement execution solely from Horizon `successful: true` responses, and does not reproduce the full live end-to-end application demo (use `npm run demo:testnet` for that). Mocked validation unit tests for the verifier run offline via `npm run test:verify:unit`.
+**Scope limitation:** `npm run verify:testnet` is strictly read-only. On a fresh clone without a local Rust build, it verifies the on-chain deployed Wasm hash against the manifest and explicitly reports local Wasm binary verification as `SKIPPED` (not verified). It does not infer application-level quarantine or settlement execution solely from Horizon `successful: true` responses, and does not reproduce the full live end-to-end application demo (use `npm run demo:testnet` for that). Mocked validation unit tests for the verifier run offline via `npm run test:verify:unit`.
 
 ### Demonstrated Outcome
 

@@ -43,7 +43,7 @@ SELECT status, halt_reason, paused_on_chain FROM vaults;
 
 ## 4. Confirmed-but-unsettled deposits
 
-Intent `CONFIRMED` means the deposit is on-chain but settlement is not reconciled. Restart the service (Indexer catch-up runs first). If the sweep batch is still active, inspect it with the Settler's normal recovery workflow; do not start a second deposit. Use `scripts/run-sandbox-settle-only.ts` only with the dedicated sandbox Sweeper and only after confirming no `SUBMITTED` sweep exists.
+Intent `CONFIRMED` means the deposit is on-chain but settlement is not reconciled. Restart the service (Indexer catch-up runs first). If the sweep batch is still active, inspect it with the Settler's normal recovery workflow; do not start a second deposit. Any manual settlement recovery must be executed out-of-band by the sandbox operator using the dedicated sandbox Sweeper only after confirming no `SUBMITTED` sweep exists.
 
 ## 5. Quarantined deposits and failed/orphaned batches
 
