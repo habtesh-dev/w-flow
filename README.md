@@ -33,26 +33,31 @@ Stellar Protocol 30 / **CAP-84** natively specifies `W`-address encoding (`StrKe
 
 ```mermaid
 flowchart LR
-  Wallet["CAP-84 Wallet or Payment Interface"]
-  Bare["Bare C-Address Sender"]
-  Vault["WFlowVault v1 - Soroban Custody Contract"]
-  Treasury["Allowlisted Treasury"]
-  Indexer["apps/indexer - Read-only, zero signing keys"]
-  DB[("PostgreSQL 16.16 - Event and operational state")]
-  Settler["apps/settler - Sweeper-only signing authority"]
-  Keeper["apps/keeper - Read-only, zero signing keys"]
-  API["apps/control-plane - Tenant-isolated REST API, zero signing keys"]
+    Wallet["CAP-84 Wallet / Payment Interface"]
+    Bare["Bare C-Address Sender"]
+    Vault["WFlowVault v1 - Soroban Contract"]
+    Treasury["Allowlisted Treasury"]
 
-  Wallet -->|CAP-84 SAC transfer| Vault
-  Bare -.->|Bare transfer quarantined| Vault
-  Vault -->|Stellar RPC events| Indexer
-  Indexer -->|Atomic ingestion and quarantine| DB
-  DB -->|Eligible deposits and locks| Settler
-  Settler -->|Authorized sweep| Vault
-  Vault -->|Swept token transfer| Treasury
-  Keeper -->|Multi-RPC state and Wasm checks| Vault
-  Keeper -->|Reconciliation and off-chain halts| DB
-  API -->|W-address provisioning and read queries| DB
+    Indexer["Indexer - Read-only"]
+    DB[("PostgreSQL - Event and Operational State")]
+    Settler["Settler - Sweeper-only Signing"]
+    Keeper["Keeper - Read-only Monitor"]
+    API["Control Plane - Tenant-isolated REST API"]
+
+    Wallet -->|"CAP-84 SAC transfer"| Vault
+    Bare -.->|"Bare transfer quarantined"| Vault
+
+    Vault -->|"Stellar RPC events"| Indexer
+    Indexer -->|"Atomic ingestion and attribution"| DB
+
+    DB -->|"Eligible deposits and locks"| Settler
+    Settler -->|"Authorized sweep"| Vault
+    Vault -->|"Swept token transfer"| Treasury
+
+    Keeper -->|"Read-only state and Wasm checks"| Vault
+    Keeper -->|"Reconciliation and off-chain operational halts"| DB
+
+    API -->|"W-address provisioning and read queries"| DB
 ```
 
 | Component | Responsibility | Signing Keys |
@@ -60,10 +65,12 @@ flowchart LR
 | `contracts/wflow-vault` | Immutable Rust/Soroban `WFlowVault` v1 contract | On-chain auth enforcement |
 | `packages/core` | Zero-I/O TypeScript domain, CAP-84 codecs, exact `bigint` `u64`/`i128`, state machines, reconciliation | None |
 | `packages/db` | PostgreSQL 16+ schema, checksum-verified forward-only migrations (`0001`–`0006`, including `0005_security_reconciliation_hardening.sql` and `0006_vault_resume_backfill_guard.sql`), advisory locks, repositories | None |
-| `apps/indexer` | Read-only Stellar RPC event ingestion, attribution, quarantine, backfill | None (enforced at boot) |
-| `apps/settler` | Multi-vault recovery-first settlement worker & pluggable `VaultSigner` | Sweeper role only (Admin/Pauser forbidden) |
-| `apps/keeper` | Read-only safety monitor, multi-provider consensus checks, reconciliation & audited resume guard | None (enforced at boot) |
-| `apps/control-plane` | Tenant-isolated HTTP API for CAP-84 provisioning, deposits, settlements, vault health, and API key lifecycle | None (enforced at boot) |
+| `apps/indexer` | Read-only Stellar RPC event ingestion, attribution, quarantine, and backfill. | None (enforced at boot) |
+| `apps/settler` | Multi-vault recovery-first settlement worker & pluggable `VaultSigner` | Sweeper-role signing authority only; Admin and Pauser roles are not provided. |
+| `apps/keeper` | Read-only safety monitor, multi-provider checks, reconciliation, and off-chain operational halt/resume controls. | None (enforced at boot) |
+| `apps/control-plane` | Tenant-isolated HTTP API for CAP-84 provisioning, deposit queries, settlement status, vault health, and API key lifecycle. | None (enforced at boot) |
+
+The architecture describes the core W-Flow services. The operator-controlled Testnet judge sandbox in `apps/demo-sandbox` is a separate demonstration application and is not a hosted production service.
 
 ---
 
@@ -240,7 +247,7 @@ npm run test:verify:unit
 
 ## Security Boundaries & Current Limitations
 
-- **Testnet Demonstration Only (Not Mainnet-Ready or Independently Audited):** Mainnet (`Networks.PUBLIC`) is rejected at startup in `apps/settler`, `apps/keeper`, `apps/control-plane`, and `LocalTestnetKeypairSigner`. No independent third-party security audit has been completed. External KMS/HSM signer integration and an independent third-party security review are mandatory prerequisites before any Mainnet deployment.
+- **Testnet Demonstration Only (Not Mainnet-Ready or Independently Audited):** Mainnet (`Networks.PUBLIC`) is rejected at startup in `apps/settler`, `apps/keeper`, `apps/control-plane`, and `LocalTestnetKeypairSigner` (`apps/indexer` is read-only and defaults `PRIMARY_RPC_URL` to Testnet without a network-passphrase check). No independent third-party security audit has been completed. External KMS/HSM signer integration and an independent third-party security review are mandatory prerequisites before any Mainnet deployment.
 - **Role & Key Isolation:** `apps/indexer`, `apps/keeper`, and `apps/control-plane` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and independently validates complete raw XDR envelopes before signing.
 - **Single-Process Rate & Concurrency Limiters:** `ControlPlaneRateLimiter` and `InFlightAuthLimiter` are per-process in-memory limiters; multi-replica hosting requires upstream gateway or shared-store enforcement.
 - **Database Halt vs. On-Chain Actions:** `apps/keeper` is strictly read-only on-chain—its halts and audited operator resume helper (`recordControlledOperatorVaultResume`) control PostgreSQL operational state and audit logs. On-chain `pause()`, `unpause()`, `rescue_token()`, and TTL extensions remain separate out-of-band governance actions.
