@@ -244,14 +244,17 @@ npm run test:verify:unit
 - **Role & Key Isolation:** `apps/indexer`, `apps/keeper`, and `apps/control-plane` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and independently validates complete raw XDR envelopes before signing.
 - **Single-Process Rate & Concurrency Limiters:** `ControlPlaneRateLimiter` and `InFlightAuthLimiter` are per-process in-memory limiters; multi-replica hosting requires upstream gateway or shared-store enforcement.
 - **Database Halt vs. On-Chain Actions:** `apps/keeper` is strictly read-only on-chain—its halts and audited operator resume helper (`recordControlledOperatorVaultResume`) control PostgreSQL operational state and audit logs. On-chain `pause()`, `unpause()`, `rescue_token()`, and TTL extensions remain separate out-of-band governance actions.
-- **No Hosted Public Dashboard & Deferred Scope:** W-Flow currently provides backend services, a REST API, and CLI commands (no hosted public web UI or dashboard). External KMS/HSM `VaultSigner`, client TypeScript SDK, webhook delivery, and hosted billing/tenant onboarding UI are deferred beyond this milestone.
+- **No Hosted Public Dashboard & Operator-Controlled Sandbox (`apps/demo-sandbox`):** W-Flow currently provides backend services, a REST API, and CLI commands — no publicly hosted dashboard is claimed. The optional `apps/demo-sandbox/` package is an operator-controlled Testnet sandbox requiring separately provisioned sandbox keys and vault configuration (`docs/engineering/SANDBOX-VAULT-DEPLOYMENT.json`); it is not a self-service judge application and is not publicly hosted. For clean-clone judge verification, use `npm run verify:testnet` (read-only historical evidence verifier) and `npm run demo:testnet` (clean-clone disposable-account Testnet E2E demo). External KMS/HSM `VaultSigner`, client TypeScript SDK, webhook delivery, and hosted billing/tenant onboarding UI are deferred beyond this milestone.
 
 ---
 
 ## Documentation, Contributing & License
 
 - Repository: https://github.com/habtesh-dev/w-flow
+- Judge's Guide: [`JUDGES.md`](JUDGES.md)
+- Claims & Evidence Matrix: [`CLAIMS.md`](CLAIMS.md)
 - Engineering reports: `docs/engineering/`
 - Architecture and design records: `docs/`
+- Optional operator-controlled sandbox tests (separate from the `166` core repository tests): `40` tests (`16` offline unit + `24` PostgreSQL integration) under `apps/demo-sandbox/test/` (`npx tsx --test apps/demo-sandbox/test/demo-sandbox.unit.test.ts apps/demo-sandbox/test/demo-web.unit.test.ts` and `npx tsx --test apps/demo-sandbox/test/demo-concurrency.integration.test.ts apps/demo-sandbox/test/demo-recovery.integration.test.ts`).
 - Contributing: Open an issue or pull request on GitHub; please ensure `npm run typecheck`, unit suites, and `cargo test` (if modifying Rust) pass before submitting.
 - Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)).

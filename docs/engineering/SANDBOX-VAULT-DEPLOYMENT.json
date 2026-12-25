@@ -1,0 +1,75 @@
+{
+  "purpose": "dedicated-testnet-judge-demo-sandbox",
+  "createdAtIso": "2026-12-22T21:55:56.285Z",
+  "network": "Stellar Testnet",
+  "networkPassphrase": "Test SDF Network ; September 2015",
+  "vaultContractId": "CB6EUZCDT6W3WUD7ELVFMD2I5NPNKGEWVA7YV7IYGG4V5IFTY66YR3R2",
+  "stellarExpertContractUrl": "https://stellar.expert/explorer/testnet/contract/CB6EUZCDT6W3WUD7ELVFMD2I5NPNKGEWVA7YV7IYGG4V5IFTY66YR3R2",
+  "sampleWAddress": "WB6EUZCDT6W3WUD7ELVFMD2I5NPNKGEWVA7YV7IYGG4V5IFTY66YQABAAAAAAAAAB567O",
+  "sampleMuxedId": "9007199254741007",
+  "distinctFromHistoricalVaults": true,
+  "historicalVaultContractIdsChecked": [
+    "CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY",
+    "CBY4SRMJIDYBQT52DPHST4IKSJQIUBB2KY4YLHWEGJN4HC2BUOBEEV3W",
+    "CC5ZK7DIJZ6GNPKYREFV4PXEU5RONCF54OILOPJARNT33VAHEW6L7ST6"
+  ],
+  "pinnedWasmSha256": "528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003",
+  "onChainWasmSha256": "528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003",
+  "onChainWasmVerified": true,
+  "roles": {
+    "adminPublicKey": "GCSSDDC5KAP4SCS4SKMMSARO2T5D6M6G6W7R3UW5WT63ANGXCHLFQQZU",
+    "pauserPublicKey": "GAR62QHHV27RGZKVHEM43BQHRSSI77IVPDU4EIJSKMA2MNTH5VRGAJ3F",
+    "sweeperPublicKey": "GAEIT3SNUI3KIFOEAWFZONLYZRFBGWJZ5SQSK5YY4EKXQMHOERRYTQYK",
+    "depositorPublicKey": "GCQTCQWSEH6NQTIHJXVB3WBGWUIUXYVM6Z5X2WEITI34YKQT4WMLVPBE",
+    "treasuryAddress": "GDIJG37NRYWETX6VSRGG5GKDCJTPLEBN35I746GLBV4PIS3KTEIJJIZ5"
+  },
+  "tokenConfig": {
+    "asset": "XLM (Native SAC)",
+    "sacContractId": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    "enabled": true,
+    "maxSingleSweepStroops": "50000000",
+    "windowLedgers": 17280,
+    "windowLimitStroops": "2000000000"
+  },
+  "destinationConfig": {
+    "allowlistedDestination": "GDIJG37NRYWETX6VSRGG5GKDCJTPLEBN35I746GLBV4PIS3KTEIJJIZ5",
+    "treasuryAllowedOnChain": true,
+    "depositorAllowedOnChain": false
+  },
+  "initialStateVerified": {
+    "paused": false,
+    "sweepNonce": "0",
+    "tokenCount": 1,
+    "destinationCount": 1,
+    "vaultXlmBalanceStroops": "0",
+    "depositsPerformed": 0,
+    "settlementsPerformed": 0
+  },
+  "transactions": {
+    "deployVault": {
+      "txHash": "4274035cda888decc5b4ec0a9f0df5f49e393a16f5b62d9e5d734d4eb843f187",
+      "ledger": 6390576,
+      "stellarExpertUrl": "https://stellar.expert/explorer/testnet/tx/4274035cda888decc5b4ec0a9f0df5f49e393a16f5b62d9e5d734d4eb843f187"
+    },
+    "setTokenConfig": {
+      "txHash": "8cc3489d407cc454a8e4d83ba4ed70dc8a875731342bcbfd40789f946e5f16ce",
+      "ledger": 6390577,
+      "stellarExpertUrl": "https://stellar.expert/explorer/testnet/tx/8cc3489d407cc454a8e4d83ba4ed70dc8a875731342bcbfd40789f946e5f16ce"
+    },
+    "setDestination": {
+      "txHash": "b66fa85fecb1af27883ba72111e544d2f9756e7ec89525125bfef218e9b0b051",
+      "ledger": 6390578,
+      "stellarExpertUrl": "https://stellar.expert/explorer/testnet/tx/b66fa85fecb1af27883ba72111e544d2f9756e7ec89525125bfef218e9b0b051"
+    },
+    "bumpInstance": {
+      "txHash": "bcd4993308949c36f36fafe44d9b5f2246a567fff1889d13c2a7b9a93ec4fed1",
+      "ledger": 6390579,
+      "stellarExpertUrl": "https://stellar.expert/explorer/testnet/tx/bcd4993308949c36f36fafe44d9b5f2246a567fff1889d13c2a7b9a93ec4fed1"
+    }
+  },
+  "credentialStorage": {
+    "demoServiceEnvFile": ".env.demo-sandbox.local",
+    "offlineGovernanceEnvFile": ".env.demo-governance.local",
+    "adminAndPauserExcludedFromDemoServiceEnv": true
+  }
+}
