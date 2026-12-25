@@ -6,6 +6,21 @@ Open-source Stellar Protocol 30 / CAP-84 deposit identification, persistent even
 
 ---
 
+## Quick Judge Verification
+
+Start here for fast, no-key evaluation (see also [`JUDGES.md`](JUDGES.md) and [`CLAIMS.md`](CLAIMS.md)):
+
+```bash
+npm install
+npm test                # Runs all 8 offline unit suites (no Docker, keys, or network)
+npm run verify:testnet  # Read-only Testnet evidence verifier (no keys, Docker, Rust, or txs)
+```
+
+- **`npm run verify:testnet`** is strictly **read-only**: it validates `contracts/wflow-vault/wasm-manifest.json`, checks live on-chain `ContractInstance` and `ContractCode` Wasm entries for primary contract `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` via Soroban RPC, confirms all six historical Testnet transactions on Horizon, and checks documented arithmetic (reporting local Wasm binary verification as `SKIPPED` on a fresh clone where `target/` is gitignored).
+- **`npm run demo:testnet`** is a **separate live Stellar Testnet demonstration** (requires Docker PostgreSQL; see [How to Run the Demo](#how-to-run-the-demo)) that generates disposable Friendbot accounts and **signs and broadcasts real Testnet transactions**.
+
+---
+
 ## Who W-Flow Is For
 
 - **Stellar fintechs and payment providers** receiving customer SAC token deposits without requiring users to manually attach error-prone Stellar memos (from CAP-84-compatible wallets and payment interfaces).
@@ -169,7 +184,11 @@ Save the printed `apiKey` value securely—PostgreSQL persists only `key_prefix`
 npm run api:start
 ```
 
-- **Deployment Modes & Proxy Trust:** Set `CONTROL_PLANE_DEPLOYMENT_MODE=self_hosted` (default loopback bind, default tenant) or `hosted` (multi-tenant isolation). Non-loopback binds in `hosted` mode require trusted TLS proxy mode (`CONTROL_PLANE_TRUST_TLS_PROXY=true`) behind a TLS-terminating reverse proxy. Whenever `CONTROL_PLANE_TRUST_TLS_PROXY=true`, `CONTROL_PLANE_TRUSTED_PROXY_IPS` is mandatory and must list the exact IPv4/IPv6 addresses of the direct reverse-proxy peers (exact IPs only, no CIDR or IPv6 `%zone` identifiers; expanded IPv6 and IPv4-mapped IPv6 forms are canonicalized per RFC 5952; missing or empty allowlists fail closed at startup), and `CONTROL_PLANE_TRUSTED_PROXY_HOPS` (`>= 1`) must match the actual proxy chain appending to `X-Forwarded-For`.
+- **Deployment Modes & Proxy Trust:**
+  - `CONTROL_PLANE_DEPLOYMENT_MODE=self_hosted` (default loopback bind, default tenant) or `hosted` (multi-tenant isolation).
+  - Non-loopback binds in `hosted` mode require `CONTROL_PLANE_TRUST_TLS_PROXY=true` behind a TLS-terminating reverse proxy.
+  - Whenever `CONTROL_PLANE_TRUST_TLS_PROXY=true`, `CONTROL_PLANE_TRUSTED_PROXY_IPS` is **mandatory** and must list the exact IPv4/IPv6 addresses of the direct reverse-proxy peers (exact IPs only, no CIDR or IPv6 `%zone` identifiers; expanded IPv6 and IPv4-mapped IPv6 forms are canonicalized per RFC 5952; missing or empty allowlists fail closed at startup).
+  - `CONTROL_PLANE_TRUSTED_PROXY_HOPS` (`>= 1` when proxy trust is enabled; `0` when disabled) must match the actual proxy chain appending to `X-Forwarded-For`.
 - **Rate Limiting & Shared-NAT Cooldown Scope:** `ControlPlaneRateLimiter` and `InFlightAuthLimiter` enforce bounded per-process in-memory limits and do not share state across multiple replicas (multi-replica deployments must enforce global limits at an upstream gateway or shared store). Failed authentication attempts with syntactically valid `wflow_k_...` tokens trigger a bounded per-IP cooldown (`CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX` per window, default `60s`) to prevent PostgreSQL lookup amplification; missing-header traffic and valid authenticated tenants are isolated in separate maps so they cannot trigger it.
 - **OpenAPI Specification:** [`apps/control-plane/openapi.yaml`](apps/control-plane/openapi.yaml).
 - **Numeric Precision:** All `u64` (`muxedId`, `expectedNonce`, `ledger`) and `i128` (`amountStroops`) values are returned as canonical base-10 decimal strings.
@@ -212,43 +231,49 @@ npm run keeper:start
 npm run api:start
 ```
 
-Deterministic offline, PostgreSQL `16.16`, and Rust verification commands (`166` automated tests across JS/TS offline, PostgreSQL integration, and Rust contract suites):
+### Offline Verification (No Docker, Keys, or Network)
+
+`npm test` invokes `npm run test:unit`, sequentially running all 8 offline unit suites (`test:poc`, `test:core`, `test:db:unit`, `test:indexer:unit`, `test:settler:unit`, `test:keeper:unit`, `test:api:unit`, `test:verify:unit`) with fail-fast error propagation:
 
 ```bash
 npm run typecheck
 npm run build
 npm test
-npm run test:core
-npm run test:db:unit
+```
+
+### PostgreSQL `16.16` Integration & Optional Rust Contract Suites
+
+Part of the `166` reported core automated tests (requires `docker compose up -d --wait` for PostgreSQL integration suites):
+
+```bash
 npm run test:db:integration
-npm run test:indexer:unit
 npm run test:indexer:integration
-npm run test:settler:unit
 npm run test:settler:integration
-npm run test:keeper:unit
 npm run test:keeper:integration
-npm run test:api:unit
 npm run test:api:integration
 # Optional Rust contract checks (requires Rust toolchain in rust-toolchain.toml)
 cargo test --manifest-path contracts/wflow-vault/Cargo.toml
 ```
 
-Additional opt-in live Stellar Testnet suites (disposable Friendbot accounts only; `test:settler:testnet` reuses the pinned on-chain Wasm without Rust, while `test:indexer:testnet` and `test:keeper:testnet` require a locally compiled `target/wasm32v1-none/release/wflow_vault.wasm`):
+### Read-Only Historical Testnet Evidence Verifier
+
+No keys, secrets, Docker, Rust build, or submitted Stellar transactions (offline mocked unit tests run via `npm run test:verify:unit` and are included in `npm test`):
+
+```bash
+npm run verify:testnet
+```
+
+`npm run verify:testnet` validates the pinned `WFlowVault` v1 Wasm manifest ([`contracts/wflow-vault/wasm-manifest.json`](contracts/wflow-vault/wasm-manifest.json)), queries read-only Soroban RPC to verify that the primary clean-clone Testnet contract (`CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY`) and its live on-chain `ContractCode` Wasm entry match the pinned manifest SHA-256, checks the local compiled Wasm binary (`target/wasm32v1-none/release/wflow_vault.wasm`) if present (explicitly reporting local binary verification as `SKIPPED` on a fresh clone where `target/` is gitignored, and failing closed if present but mismatched), confirms all six recorded clean-clone Testnet transaction hashes return `HTTP 200` with `successful: true` on Testnet Horizon, and checks the documented evidence arithmetic (`25 + 15 = 40 XLM` attributed/swept; `5 XLM` bare deposit quarantined per documented demo evidence). **Limitations:** this command is strictly read-only—on a fresh clone without a Rust build it verifies the on-chain deployed Wasm hash against the manifest and marks the local Wasm binary check `SKIPPED` (not verified), does not infer application-level quarantine or settlement behavior solely from Horizon transaction success responses, and does not reproduce the full live end-to-end application demo (use `npm run demo:testnet` to run a live end-to-end demo).
+
+### Opt-In Live Stellar Testnet Suites (Broadcasts Testnet Transactions)
+
+Disposable Friendbot accounts only; these suites sign and broadcast real Stellar Testnet transactions (`test:settler:testnet` is what `npm run demo:testnet` executes and reuses the pinned on-chain Wasm without Rust, while `test:indexer:testnet` and `test:keeper:testnet` require a locally compiled `target/wasm32v1-none/release/wflow_vault.wasm`):
 
 ```bash
 npm run test:indexer:testnet
 npm run test:settler:testnet
 npm run test:keeper:testnet
 ```
-
-Read-only historical Testnet evidence verifier (no keys, secrets, Docker, or Stellar transactions submitted; runs mocked validation unit tests via `npm run test:verify:unit`):
-
-```bash
-npm run verify:testnet
-npm run test:verify:unit
-```
-
-`npm run verify:testnet` validates the pinned `WFlowVault` v1 Wasm manifest ([`contracts/wflow-vault/wasm-manifest.json`](contracts/wflow-vault/wasm-manifest.json)), queries read-only Soroban RPC to verify that the primary clean-clone Testnet contract (`CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY`) and its live on-chain `ContractCode` Wasm entry match the pinned manifest SHA-256, checks the local compiled Wasm binary (`target/wasm32v1-none/release/wflow_vault.wasm`) if present (explicitly reporting local binary verification as `SKIPPED` on a fresh clone where `target/` is gitignored, and failing closed if present but mismatched), confirms all six recorded clean-clone Testnet transaction hashes return `HTTP 200` with `successful: true` on Testnet Horizon, and checks the documented evidence arithmetic (`25 + 15 = 40 XLM` attributed/swept; `5 XLM` bare deposit quarantined per documented demo evidence). **Limitations:** this command is strictly read-only—on a fresh clone without a Rust build it verifies the on-chain deployed Wasm hash against the manifest and marks the local Wasm binary check `SKIPPED` (not verified), does not infer application-level quarantine or settlement behavior solely from Horizon transaction success responses, and does not reproduce the full live end-to-end application demo (use `npm run demo:testnet` to run a live end-to-end demo).
 
 ---
 
