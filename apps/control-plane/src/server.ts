@@ -24,6 +24,7 @@ import {
   getTenantCustomerById,
   getTenantCustomerDepositAddress,
   getTenantDepositById,
+  getTenantOperationalSummary,
   getTenantSettlementById,
   getTenantVaultHealthSnapshot,
   listTenantCustomers,
@@ -808,6 +809,47 @@ export function createControlPlaneServer(deps: ControlPlaneServerDeps): http.Ser
         }
         sendJson(res, 200, requestId, { settlement });
         return;
+      }
+
+      // --- Tenant Operational Summary (read-only, per-asset aggregates) ---
+      if (pathname === '/v1/summary') {
+        if (method !== 'GET') {
+          res.setHeader('allow', 'GET');
+          throw new HttpRequestError(405, 'METHOD_NOT_ALLOWED', 'Only GET is allowed on /v1/summary');
+        }
+        requireScope(principal, 'deposits:read');
+        requireScope(principal, 'settlements:read');
+        requireScope(principal, 'vaults:read');
+
+        if ([...searchParams.keys()].length > 0) {
+          throw new HttpRequestError(
+            400,
+            'INVALID_QUERY',
+            'GET /v1/summary does not accept query parameters; tenant scope is derived solely from Bearer authentication',
+          );
+        }
+
+        try {
+          const summary = await getTenantOperationalSummary(pool, {
+            tenantId: principal.tenantId,
+            statementTimeoutMs: 5_000,
+          });
+          sendJson(res, 200, requestId, { summary });
+          return;
+        } catch (err) {
+          const pgCode =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? (err as { code?: unknown }).code
+              : undefined;
+          if (pgCode === '57014') {
+            throw new HttpRequestError(
+              503,
+              'SUMMARY_QUERY_TIMEOUT',
+              'Tenant summary query timed out; refusing to return incomplete aggregates',
+            );
+          }
+          throw err;
+        }
       }
 
       // --- Vaults (read-only health & operational posture) ---
