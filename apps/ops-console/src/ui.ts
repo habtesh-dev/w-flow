@@ -3,28 +3,34 @@ import type { OpsConsoleMode } from './config.js';
 export type ConsoleRoute = '/' | '/deposits' | '/security';
 
 export const OPS_CONSOLE_CSS = `:root {
-  --bg-canvas: #09111E;
+  --bg-canvas: #080E1A;
+  --bg-rail: #0B1322;
   --bg-surface: #101B2D;
-  --bg-elevated: #15243C;
-  --bg-hover: #1B2E4C;
-  --border-subtle: #203454;
-  --border-strong: #2E4A75;
+  --bg-elevated: #15233A;
+  --bg-hover: #1A2C47;
+  --border-subtle: #1D2E49;
+  --border-strong: #2B4267;
   --text-primary: #F1F5F9;
-  --text-secondary: #A3B8D4;
-  --text-muted: #768FAE;
+  --text-secondary: #9BB0CB;
+  --text-muted: #7087A6;
   --accent-teal: #16C7B0;
-  --accent-teal-soft: rgba(22, 199, 176, 0.14);
-  --accent-green: #65D9B2;
-  --accent-green-soft: rgba(101, 217, 178, 0.14);
-  --accent-amber: #E7B65C;
-  --accent-amber-soft: rgba(231, 182, 92, 0.16);
-  --accent-red: #EF4444;
-  --accent-red-soft: rgba(239, 68, 68, 0.16);
-  --accent-blue: #38BDF8;
-  --accent-blue-soft: rgba(56, 189, 248, 0.14);
+  --accent-teal-soft: rgba(22, 199, 176, 0.12);
+  --accent-teal-border: rgba(22, 199, 176, 0.32);
+  --accent-mint: #65D9B2;
+  --accent-mint-soft: rgba(101, 217, 178, 0.12);
+  --accent-mint-border: rgba(101, 217, 178, 0.30);
+  --accent-gold: #E7B65C;
+  --accent-gold-soft: rgba(231, 182, 92, 0.12);
+  --accent-gold-border: rgba(231, 182, 92, 0.34);
+  --accent-danger: #E05A66;
+  --accent-danger-soft: rgba(224, 90, 102, 0.12);
+  --accent-danger-border: rgba(224, 90, 102, 0.36);
+  --neutral-soft: rgba(241, 245, 249, 0.06);
+  --radius-xs: 4px;
   --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --sidebar-width: 248px;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
 }
@@ -39,38 +45,227 @@ html, body {
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 a {
   color: var(--accent-teal);
   text-decoration: none;
+  transition: color 0.14s ease;
 }
 
 a:hover {
+  color: var(--accent-mint);
   text-decoration: underline;
 }
 
-a:focus-visible, button:focus-visible, select:focus-visible {
+a:focus-visible, button:focus-visible, select:focus-visible, tr.clickable:focus-visible {
   outline: 2px solid var(--accent-teal);
   outline-offset: 2px;
 }
 
-.topbar {
-  position: sticky;
-  top: 0;
-  z-index: 20;
-  background: rgba(7, 16, 30, 0.94);
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--border-subtle);
+code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  color: var(--text-primary);
 }
 
-.topbar-inner {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: 14px 24px;
+/* --- Application Shell --- */
+
+.app-shell {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  background: var(--bg-rail);
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 20px 16px 18px 16px;
+  z-index: 25;
+}
+
+.sidebar-top {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.brand-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 4px;
+  text-decoration: none;
+}
+
+.brand-link:hover {
+  text-decoration: none;
+}
+
+.brand-lockup-img {
+  display: block;
+  width: 186px;
+  height: 45px;
+}
+
+.brand-mobile {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.brand-mark {
+  width: 30px;
+  height: 30px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.brand-mobile-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.brand-mobile-sub {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.nav-section-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  padding: 0 10px;
+  margin: 0 0 8px 0;
+}
+
+.nav-links {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nav-link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.nav-link:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.nav-link.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 0 var(--accent-teal);
+}
+
+.nav-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.nav-link.active .nav-icon,
+.nav-link:hover .nav-icon {
+  color: var(--accent-teal);
+}
+
+.rail-footer {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rail-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.rail-meta-key {
+  color: var(--text-muted);
+}
+
+.rail-meta-val {
+  color: var(--text-primary);
+  font-weight: 500;
+  text-align: right;
+}
+
+.rail-disclaimer {
+  margin: 2px 0 0 0;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 27, 45, 0.7);
+  border: 1px solid var(--border-subtle);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.mobile-bar-actions {
+  display: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --- Main Workspace --- */
+
+.workspace {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.context-bar {
+  position: sticky;
+  top: 0;
+  z-index: 15;
+  background: rgba(8, 14, 26, 0.92);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 12px 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -78,329 +273,798 @@ a:focus-visible, button:focus-visible, select:focus-visible {
   flex-wrap: wrap;
 }
 
-.brand {
+.context-bar-left {
   display: flex;
   align-items: center;
-  gap: 12px;
-}
-
-.brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  display: inline-block;
-  flex-shrink: 0;
-}
-
-.brand-title {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--text-primary);
-  margin: 0;
-}
-
-.brand-subtitle {
-  font-size: 12px;
-  color: var(--text-secondary);
-  margin: 0;
-}
-
-.nav-links {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+  gap: 10px;
+  min-width: 0;
   flex-wrap: wrap;
 }
 
-.nav-link {
-  padding: 7px 14px;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: 14px;
+.context-crumb {
+  font-size: 12px;
+  color: var(--text-muted);
   font-weight: 500;
-  border: 1px solid transparent;
 }
 
-.nav-link:hover {
+.context-sep {
+  color: var(--border-strong);
+}
+
+.context-route-name {
+  font-size: 13px;
+  font-weight: 600;
   color: var(--text-primary);
-  background: var(--bg-elevated);
-  text-decoration: none;
 }
 
-.nav-link.active {
-  color: var(--text-primary);
-  background: var(--accent-teal-soft);
-  border-color: rgba(20, 184, 166, 0.35);
-}
-
-.topbar-meta {
+.context-bar-right {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
 
-.badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.badge-teal {
-  background: var(--accent-teal-soft);
-  color: #5eead4;
-  border: 1px solid rgba(20, 184, 166, 0.35);
-}
-
-.badge-green {
-  background: var(--accent-green-soft);
-  color: #86efac;
-  border: 1px solid rgba(34, 197, 94, 0.35);
-}
-
-.badge-amber {
-  background: var(--accent-amber-soft);
-  color: #fcd34d;
-  border: 1px solid rgba(245, 158, 11, 0.35);
-}
-
-.badge-red {
-  background: var(--accent-red-soft);
-  color: #fca5a5;
-  border: 1px solid rgba(239, 68, 68, 0.35);
-}
-
-.badge-blue {
-  background: var(--accent-blue-soft);
-  color: #7dd3fc;
-  border: 1px solid rgba(56, 189, 248, 0.35);
-}
-
-.badge-neutral {
-  background: rgba(148, 163, 184, 0.14);
-  color: var(--text-secondary);
-  border: 1px solid var(--border-subtle);
-}
-
-.btn {
-  appearance: none;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  padding: 7px 13px;
-  border-radius: var(--radius-sm);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.btn:hover {
-  background: var(--bg-hover);
-}
-
-.btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .container {
-  max-width: 1280px;
+  width: 100%;
+  max-width: 1200px;
   margin: 0 auto;
-  padding: 24px;
+  padding: 26px 32px 36px 32px;
+  flex: 1;
 }
 
 .page-header {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }
 
 .page-title {
-  margin: 0 0 6px 0;
-  font-size: 24px;
+  margin: 0 0 4px 0;
+  font-size: 22px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
 }
 
 .page-subtitle {
   margin: 0;
   color: var(--text-secondary);
-  font-size: 14px;
-  max-width: 760px;
+  font-size: 13.5px;
+  max-width: 720px;
 }
 
-.banner {
-  border-radius: var(--radius-md);
-  padding: 14px 16px;
-  margin-bottom: 18px;
-  border: 1px solid var(--border-subtle);
+/* --- Status Indicators & Buttons --- */
+
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-xs);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: currentColor;
+}
+
+.tag-teal {
+  background: var(--accent-teal-soft);
+  color: var(--accent-teal);
+  border-color: var(--accent-teal-border);
+}
+
+.tag-mint {
+  background: var(--accent-mint-soft);
+  color: var(--accent-mint);
+  border-color: var(--accent-mint-border);
+}
+
+.tag-gold {
+  background: var(--accent-gold-soft);
+  color: var(--accent-gold);
+  border-color: var(--accent-gold-border);
+}
+
+.tag-danger {
+  background: var(--accent-danger-soft);
+  color: var(--accent-danger);
+  border-color: var(--accent-danger-border);
+}
+
+.tag-neutral {
+  background: var(--neutral-soft);
+  color: var(--text-secondary);
+  border-color: var(--border-subtle);
+}
+
+.btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-strong);
   background: var(--bg-surface);
+  color: var(--text-primary);
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  border-color: var(--accent-teal-border);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+/* --- Provenance Strip & Exception Alerts --- */
+
+.provenance-strip {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
+  padding: 11px 16px;
+  margin-bottom: 18px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 1px 0 0 rgba(241, 245, 249, 0.03);
 }
 
-.banner-info {
-  border-color: rgba(56, 189, 248, 0.35);
-  background: rgba(14, 34, 58, 0.85);
+.provenance-items {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
-.banner-warn {
-  border-color: rgba(245, 158, 11, 0.4);
-  background: rgba(45, 31, 12, 0.7);
-}
-
-.banner-error {
-  border-color: rgba(239, 68, 68, 0.45);
-  background: rgba(48, 16, 22, 0.75);
-}
-
-.banner-title {
-  font-weight: 600;
-  font-size: 14px;
-  margin: 0 0 4px 0;
-}
-
-.banner-text {
-  margin: 0;
-  font-size: 13px;
+.provenance-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
   color: var(--text-secondary);
 }
 
-.kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 22px;
+.provenance-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
 }
+
+.provenance-ts {
+  font-size: 12px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.alert-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  margin-bottom: 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.alert-strip-gold {
+  border-color: var(--accent-gold-border);
+  background: rgba(231, 182, 92, 0.07);
+}
+
+.alert-strip-danger {
+  border-color: var(--accent-danger-border);
+  background: rgba(224, 90, 102, 0.08);
+}
+
+.alert-strip-body {
+  min-width: 0;
+  flex: 1;
+}
+
+.alert-strip-title {
+  margin: 0 0 2px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.alert-strip-text {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+/* --- Cards & KPI Hierarchy --- */
 
 .card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 18px;
+  padding: 20px;
   min-width: 0;
+  box-shadow: inset 0 1px 0 0 rgba(241, 245, 249, 0.03);
+}
+
+.card-flush {
+  padding: 0;
+  overflow: hidden;
 }
 
 .card-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 12px;
+  margin-bottom: 14px;
   flex-wrap: wrap;
+}
+
+.card-flush .card-header {
+  padding: 16px 20px 14px 20px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.card-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .card-title {
   margin: 0;
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
   color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.card-caption {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.kpi-primary-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.kpi-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  min-width: 0;
+  position: relative;
+  box-shadow: inset 0 1px 0 0 rgba(241, 245, 249, 0.03);
+}
+
+.kpi-card-teal {
+  border-top: 2px solid var(--accent-teal);
+}
+
+.kpi-card-mint {
+  border-top: 2px solid var(--accent-mint);
+}
+
+.kpi-card-gold {
+  border-top: 2px solid var(--accent-gold);
+}
+
+.kpi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .kpi-label {
-  font-size: 12px;
+  font-size: 11px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-secondary);
-  margin: 0 0 8px 0;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.kpi-scope {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .kpi-value {
-  font-size: 24px;
+  font-size: 28px;
   font-weight: 700;
+  letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
+  line-height: 1.15;
   margin: 0 0 6px 0;
   color: var(--text-primary);
 }
 
 .kpi-sub {
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 12.5px;
+  color: var(--text-secondary);
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
 
-.grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
-  margin-bottom: 22px;
+.kpi-sub-muted {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
+.posture-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.posture-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 15px 18px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.posture-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.posture-headline {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.posture-metric {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+
+/* --- Allocation Visualization & Architecture Pipeline --- */
+
+.split-analytics {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.alloc-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.alloc-asset-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.alloc-asset-block + .alloc-asset-block {
+  padding-top: 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.alloc-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.alloc-asset-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.alloc-total {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.alloc-bar-frame {
+  width: 100%;
+  height: 12px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.alloc-bar-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.alloc-seg-track {
+  fill: var(--bg-elevated);
+}
+
+.alloc-seg-swept {
+  fill: var(--accent-teal);
+}
+
+.alloc-seg-pending {
+  fill: var(--accent-mint);
+}
+
+.alloc-seg-quarantined {
+  fill: var(--accent-gold);
+}
+
+.alloc-legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.alloc-legend-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.alloc-legend-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.swatch-teal { background: var(--accent-teal); }
+.swatch-mint { background: var(--accent-mint); }
+.swatch-gold { background: var(--accent-gold); }
+
+.alloc-legend-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.alloc-legend-meta {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.alloc-footnote {
+  margin: 6px 0 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.alloc-unavailable {
+  padding: 18px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+/* --- CAP-84 Pipeline --- */
+
+.pipeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pipeline-step {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.pipeline-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--bg-surface);
+  border: 1px solid var(--accent-teal-border);
+  color: var(--accent-teal);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.pipeline-step-gold .pipeline-num {
+  border-color: var(--accent-gold-border);
+  color: var(--accent-gold);
+}
+
+.pipeline-step-mint .pipeline-num {
+  border-color: var(--accent-mint-border);
+  color: var(--accent-mint);
+}
+
+.pipeline-title {
+  margin: 0 0 2px 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pipeline-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+/* --- Verified 6-Tx Ledger Timeline (Proof Mode) --- */
+
+.timeline-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.timeline-node {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  text-decoration: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.timeline-node:hover {
+  border-color: var(--accent-teal-border);
+  background: var(--bg-hover);
+  text-decoration: none;
+}
+
+.timeline-node-gold {
+  border-color: var(--accent-gold-border);
+}
+
+.timeline-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.timeline-ledger {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.timeline-detail {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeline-hash {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent-teal);
+  margin-top: auto;
+}
+
+/* --- Sections & Tables --- */
+
 .section-gap {
-  margin-bottom: 22px;
+  margin-bottom: 20px;
 }
 
 .mono {
   font-family: var(--font-mono);
-  font-size: 12.5px;
-}
-
-.kv-list dd.mono {
-  word-break: break-all;
-}
-
-td.mono {
-  white-space: nowrap;
+  font-size: 12px;
 }
 
 .num {
   font-variant-numeric: tabular-nums;
 }
 
+.align-right {
+  text-align: right;
+}
+
+.text-muted {
+  color: var(--text-muted);
+}
+
+.text-secondary {
+  color: var(--text-secondary);
+}
+
+.cell-primary {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cell-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.row-chevron {
+  color: var(--text-muted);
+  font-size: 14px;
+  text-align: right;
+  width: 24px;
+}
+
 .table-wrap {
   width: 100%;
   max-width: 100%;
   overflow-x: auto;
+}
+
+.table-card-standalone {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
+  overflow: hidden;
 }
 
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: 13px;
 }
 
 thead th {
   text-align: left;
-  padding: 11px 14px;
-  font-size: 11.5px;
+  padding: 10px 13px;
+  font-size: 11px;
+  font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-secondary);
-  background: var(--bg-elevated);
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  background: rgba(11, 19, 34, 0.72);
   border-bottom: 1px solid var(--border-subtle);
   white-space: nowrap;
 }
 
+thead th.align-right {
+  text-align: right;
+}
+
 tbody td {
-  padding: 12px 14px;
+  padding: 12px 13px;
   border-bottom: 1px solid var(--border-subtle);
-  vertical-align: top;
+  vertical-align: middle;
+  color: var(--text-primary);
 }
 
 tbody tr:last-child td {
   border-bottom: none;
 }
 
+tbody tr.clickable {
+  transition: background-color 0.12s ease;
+}
+
 tbody tr.clickable:hover {
   background: var(--bg-hover);
   cursor: pointer;
 }
+
+tbody tr.clickable:hover .row-chevron {
+  color: var(--accent-teal);
+}
+
+td.mono {
+  white-space: nowrap;
+}
+
+.card-prose {
+  margin: 0;
+  padding: 12px 20px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(11, 19, 34, 0.35);
+}
+
+/* --- Filters & Pagination --- */
 
 .filter-bar {
   display: flex;
@@ -418,13 +1082,15 @@ tbody tr.clickable:hover {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  min-width: 160px;
+  min-width: 170px;
 }
 
 .field label {
-  font-size: 12px;
-  color: var(--text-secondary);
-  font-weight: 500;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  font-weight: 600;
 }
 
 .field select {
@@ -433,6 +1099,7 @@ tbody tr.clickable:hover {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 7px 10px;
+  font-family: var(--font-sans);
   font-size: 13px;
 }
 
@@ -445,30 +1112,25 @@ tbody tr.clickable:hover {
   flex-wrap: wrap;
 }
 
-.kv-list {
-  display: grid;
-  grid-template-columns: 180px 1fr;
-  gap: 10px 14px;
-  margin: 0;
-  font-size: 13.5px;
-}
-
-.kv-list dt {
+.pagination-meta {
+  font-size: 12.5px;
   color: var(--text-secondary);
-  font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
-.kv-list dd {
-  margin: 0;
-  color: var(--text-primary);
-  word-break: break-word;
+.pagination-actions {
+  display: flex;
+  gap: 8px;
 }
+
+/* --- Slide-Over Detail Drawer --- */
 
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(3, 8, 16, 0.72);
-  z-index: 40;
+  background: rgba(4, 8, 16, 0.74);
+  backdrop-filter: blur(2px);
+  z-index: 50;
   display: none;
   justify-content: flex-end;
 }
@@ -481,13 +1143,13 @@ tbody tr.clickable:hover {
   width: 100%;
   max-width: 560px;
   height: 100%;
-  background: var(--bg-surface);
+  background: var(--bg-rail);
   border-left: 1px solid var(--border-strong);
-  padding: 22px;
+  padding: 22px 24px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
 .drawer-header {
@@ -496,8 +1158,62 @@ tbody tr.clickable:hover {
   justify-content: space-between;
   gap: 12px;
   border-bottom: 1px solid var(--border-subtle);
-  padding-bottom: 12px;
+  padding-bottom: 14px;
 }
+
+.drawer-badges {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.drawer-note {
+  margin: 0;
+  padding: 11px 13px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.drawer-section-title {
+  margin: 4px 0 0 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+.kv-list {
+  display: grid;
+  grid-template-columns: 156px minmax(0, 1fr);
+  gap: 10px 14px;
+  margin: 0;
+  font-size: 13px;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+}
+
+.kv-list dt {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.kv-list dd {
+  margin: 0;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.kv-list dd.mono {
+  word-break: break-all;
+}
+
+/* --- Terminology Guide & Footer --- */
 
 .glossary-grid {
   display: grid;
@@ -506,77 +1222,180 @@ tbody tr.clickable:hover {
 }
 
 .glossary-item {
-  padding: 12px;
+  padding: 13px 14px;
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
 }
 
 .glossary-item h4 {
-  margin: 0 0 6px 0;
-  font-size: 13px;
+  margin: 0 0 5px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
 }
 
 .glossary-item p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12px;
   color: var(--text-secondary);
+  line-height: 1.45;
 }
 
 .empty-state {
   padding: 28px 18px;
   text-align: center;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 .footer {
-  max-width: 1280px;
-  margin: 28px auto 0 auto;
-  padding: 18px 24px 36px 24px;
   border-top: 1px solid var(--border-subtle);
+  padding: 16px 32px 24px 32px;
   color: var(--text-muted);
-  font-size: 12.5px;
+  font-size: 12px;
   display: flex;
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
 }
 
+/* --- Responsive Breakpoints --- */
+
 @media (max-width: 1024px) {
-  .kpi-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .grid-2 {
+  .app-shell {
     grid-template-columns: 1fr;
   }
+
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 10px 20px 0 20px;
+    gap: 8px;
+  }
+
+  .sidebar-top {
+    gap: 10px;
+  }
+
+  .sidebar-brand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .brand-lockup-img {
+    display: none;
+  }
+
+  .brand-mobile {
+    display: flex;
+  }
+
+  .mobile-bar-actions {
+    display: flex;
+  }
+
+  .nav-section-label,
+  .rail-footer,
+  .context-bar {
+    display: none;
+  }
+
+  .nav-links {
+    flex-direction: row;
+    gap: 4px;
+    overflow-x: auto;
+    padding-bottom: 0;
+  }
+
+  .nav-link {
+    padding: 9px 12px;
+    border-radius: 0;
+    white-space: nowrap;
+  }
+
+  .nav-link.active {
+    background: transparent;
+    box-shadow: inset 0 -2px 0 0 var(--accent-teal);
+  }
+
+  .container {
+    padding: 20px;
+  }
+
+  .footer {
+    padding: 16px 20px 28px 20px;
+  }
+
+  .kpi-primary-grid,
+  .posture-grid,
   .glossary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .split-analytics {
+    grid-template-columns: 1fr;
+  }
+
+  .timeline-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 640px) {
-  .topbar-inner, .container, .footer {
-    padding-left: 14px;
-    padding-right: 14px;
+  .sidebar {
+    padding: 10px 14px 0 14px;
   }
-  .nav-link {
-    padding: 6px 10px;
-    font-size: 13px;
+
+  .container {
+    padding: 16px 14px 28px 14px;
   }
+
+  .footer {
+    padding: 14px 14px 24px 14px;
+  }
+
+  .brand-mobile-sub {
+    display: none;
+  }
+
+  .page-title {
+    font-size: 19px;
+  }
+
+  .kpi-primary-grid,
+  .posture-grid,
+  .alloc-legend,
+  .glossary-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .timeline-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .provenance-divider {
+    display: none;
+  }
+
   .field {
     min-width: 0;
     width: 100%;
   }
-  .kpi-grid, .glossary-grid {
-    grid-template-columns: 1fr;
-  }
+
   .kv-list {
     grid-template-columns: 1fr;
     gap: 4px;
   }
-  .page-title {
-    font-size: 20px;
+
+  .drawer {
+    padding: 16px;
   }
 }
 `;
@@ -589,8 +1408,59 @@ export const OPS_CONSOLE_JS = `(function () {
   const drawerTitle = document.getElementById('drawer-title');
   const drawerBody = document.getElementById('drawer-body');
   const drawerClose = document.getElementById('drawer-close');
-  const refreshBtn = document.getElementById('refresh-btn');
+  const refreshBtns = document.querySelectorAll('[data-refresh-btn]');
   const route = document.body.getAttribute('data-route') || '/';
+
+  const PROOF_TIMELINE = [
+    {
+      step: '01',
+      ledger: '6373186',
+      label: 'Vault Deployed',
+      detail: 'WFlowVault v1',
+      hash: '9f4c8243fa09342dfde06b7c5da060670469ec768c3475988d703b6c29768a27',
+      tone: 'teal',
+    },
+    {
+      step: '02',
+      ledger: '6373190',
+      label: 'CAP-84 Deposit',
+      detail: '+25 XLM · Attributed',
+      hash: '62c1cc57dc5487bbc7dd7a92d2e8875cbd184221de6dedc8d247715c49acf31f',
+      tone: 'mint',
+    },
+    {
+      step: '03',
+      ledger: '6373191',
+      label: 'Bare Transfer',
+      detail: '5 XLM · Quarantined',
+      hash: '5ebce357bafa3748035908d90f58edd22b941e43b0275571186d65e9ac4d913f',
+      tone: 'gold',
+    },
+    {
+      step: '04',
+      ledger: '6373193',
+      label: 'Sweep Batch #0',
+      detail: '25 XLM → Treasury',
+      hash: '1bf28863a1552aa1d9a32154c7697787e5834c4f57cb4554bb00cfac66749c83',
+      tone: 'teal',
+    },
+    {
+      step: '05',
+      ledger: '6373195',
+      label: 'CAP-84 Deposit',
+      detail: '+15 XLM · Attributed',
+      hash: 'abafc13ae554552f251f7fdfedbb189a4c313a182e0f68bc6c685bbef05a3005',
+      tone: 'mint',
+    },
+    {
+      step: '06',
+      ledger: '6373197',
+      label: 'Sweep Batch #1',
+      detail: '15 XLM · Post-Restart',
+      hash: '33a350a3f9d7d1b42423f7d4d3fff9eda41524f26b995224cbf9e5f5dcd9123b',
+      tone: 'teal',
+    },
+  ];
 
   const state = {
     depositsCursorStack: [],
@@ -609,8 +1479,19 @@ export const OPS_CONSOLE_JS = `(function () {
       .replace(/'/g, '&#39;');
   }
 
-  function formatXlm(stroops) {
+  function formatInt(val) {
+    if (val === null || val === undefined || val === '') return 'Unavailable';
+    const raw = String(val).trim();
+    if (!/^-?[0-9]+$/.test(raw)) return raw;
+    const neg = raw.startsWith('-');
+    const digits = neg ? raw.slice(1) : raw;
+    const grouped = digits.replace(/\\B(?=(\\d{3})+(?!\\d))/g, ',');
+    return (neg ? '-' : '') + grouped;
+  }
+
+  function formatXlm(stroops, assetLabel) {
     if (stroops === null || stroops === undefined || stroops === '') return 'Unavailable';
+    const isNativeXlm = !assetLabel || /^XLM\\b/i.test(String(assetLabel));
     try {
       const s = BigInt(String(stroops));
       const neg = s < 0n;
@@ -618,36 +1499,66 @@ export const OPS_CONSOLE_JS = `(function () {
       const whole = abs / 10000000n;
       const frac = abs % 10000000n;
       const fracStr = frac === 0n ? '' : '.' + frac.toString().padStart(7, '0').replace(/0+$/, '');
-      return (neg ? '-' : '') + whole.toString() + fracStr + ' XLM';
+      const unit = isNativeXlm ? ' XLM' : ' units';
+      return (neg ? '-' : '') + formatInt(whole.toString()) + fracStr + unit;
     } catch {
-      return String(stroops) + ' stroops';
+      return formatInt(stroops) + ' stroops';
     }
   }
 
   function shortHash(h) {
-    if (!h) return 'Not recorded';
+    if (!h) return '—';
     if (h.length <= 18) return h;
-    return h.slice(0, 8) + '...' + h.slice(-8);
+    return h.slice(0, 8) + '…' + h.slice(-8);
   }
 
   function formatTs(iso) {
-    if (!iso) return 'Not recorded';
+    if (!iso) return '—';
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toISOString().replace('T', ' ').replace('.000Z', ' UTC').replace('Z', ' UTC');
+    return d.toISOString().replace('T', ' ').replace(/\\.\\d{3}Z$/, ' UTC').replace('Z', ' UTC');
   }
 
-  function badgeClassForStatus(status) {
+  function humanLabel(code) {
+    const map = {
+      ATTRIBUTED: 'Attributed',
+      UNATTRIBUTED_NO_MUXED_ID: 'Bare Transfer',
+      UNATTRIBUTED_UNKNOWN_ID: 'Unknown Muxed ID',
+      DISABLED_ADDRESS_DEPOSIT: 'Disabled W-Address',
+      OTHER_INCOMING_CREDIT: 'Other Credit',
+      SWEPT: 'Swept',
+      CONFIRMED: 'Confirmed',
+      QUARANTINED: 'Quarantined',
+      SWEEP_QUEUED: 'Sweep Queued',
+      MANUALLY_RESOLVED: 'Manually Resolved',
+      HISTORICAL_RECORD: 'Historical Record',
+      HEALTHY: 'Healthy',
+      DEGRADED: 'Degraded',
+      HALTED: 'Halted (Off-Chain)',
+      UNAVAILABLE: 'Unavailable',
+      VERIFIED: 'Verified',
+      DISABLED: 'Disabled',
+      FAILED: 'Failed',
+      MATCH: 'Match',
+      DRIFT_HALTED: 'Drift Halted',
+      WASM_MISMATCH_HALTED: 'Wasm Mismatch',
+    };
+    const key = String(code || '').toUpperCase();
+    return map[key] || String(code || 'Unknown');
+  }
+
+  function tagToneForStatus(status) {
     const s = String(status || '').toUpperCase();
-    if (['VERIFIED', 'MATCH', 'HEALTHY', 'CONFIRMED', 'SWEPT', 'ATTRIBUTED'].includes(s)) return 'badge-green';
-    if (['HISTORICAL_RECORD', 'HISTORICAL_TESTNET_EVIDENCE', 'LIVE_CONTROL_PLANE'].includes(s)) return 'badge-blue';
-    if (['QUARANTINED', 'DEGRADED', 'UNAVAILABLE', 'STALE', 'SWEEP_QUEUED', 'SUBMITTED', 'DISABLED'].includes(s)) return 'badge-amber';
-    if (['HALTED', 'FAILED', 'DRIFT_HALTED', 'WASM_MISMATCH_HALTED', 'FAILED_TERMINAL', 'RECONCILIATION_REQUIRED'].includes(s)) return 'badge-red';
-    return 'badge-neutral';
+    if (['VERIFIED', 'MATCH', 'HEALTHY', 'CONFIRMED', 'SWEPT', 'ATTRIBUTED'].includes(s)) return 'tag-mint';
+    if (['HISTORICAL_RECORD', 'HISTORICAL_TESTNET_EVIDENCE', 'LIVE_CONTROL_PLANE'].includes(s)) return 'tag-teal';
+    if (['QUARANTINED', 'DEGRADED', 'STALE', 'SWEEP_QUEUED', 'SUBMITTED', 'DISABLED', 'UNATTRIBUTED_NO_MUXED_ID', 'UNATTRIBUTED_UNKNOWN_ID', 'DISABLED_ADDRESS_DEPOSIT'].includes(s)) return 'tag-gold';
+    if (['HALTED', 'FAILED', 'DRIFT_HALTED', 'WASM_MISMATCH_HALTED', 'FAILED_TERMINAL', 'RECONCILIATION_REQUIRED', 'UNAVAILABLE'].includes(s)) return 'tag-danger';
+    return 'tag-neutral';
   }
 
-  function badge(text, cls) {
-    return '<span class="badge ' + (cls || badgeClassForStatus(text)) + '">' + esc(text) + '</span>';
+  function statusTag(text, tone, rawCode) {
+    const cls = tone || tagToneForStatus(rawCode || text);
+    return '<span class="status-tag ' + cls + '"><span class="status-dot" aria-hidden="true"></span>' + esc(text) + '</span>';
   }
 
   function openDrawer(title, html) {
@@ -684,56 +1595,258 @@ export const OPS_CONSOLE_JS = `(function () {
     return data;
   }
 
-  function renderDataSourceBanners(data) {
-    let html = '';
-    if (data.evidenceClass === 'HISTORICAL_TESTNET_EVIDENCE') {
-      html += '<div class="banner banner-info">' +
-        '<div>' +
-          '<p class="banner-title">Sanitized Proof Mode — Historical Stellar Testnet Evidence</p>' +
-          '<p class="banner-text">Displaying verified clean-clone Stellar Testnet demonstration records (Contract <span class="mono">CAZLB4LG...NXABUYOY</span>). Historical figures are never presented as live production customer volume. Snapshot fetched: ' + esc(formatTs(data.fetchedAt)) + '.</p>' +
-        '</div>' +
-        '<div>' + badge('HISTORICAL TESTNET EVIDENCE', 'badge-blue') + '</div>' +
-      '</div>';
-    } else {
-      html += '<div class="banner banner-info">' +
-        '<div>' +
-          '<p class="banner-title">Live Control-Plane BFF Mode (Read-Only)</p>' +
-          '<p class="banner-text">Connected server-side via reader-scoped API key. Snapshot fetched: ' + esc(formatTs(data.fetchedAt)) + '.</p>' +
-        '</div>' +
-        '<div>' + badge('LIVE CONTROL PLANE', 'badge-teal') + '</div>' +
-      '</div>';
-    }
+  function renderProvenanceStrip(data) {
+    const isHistorical = data.evidenceClass === 'HISTORICAL_TESTNET_EVIDENCE';
+    const sourceTag = isHistorical
+      ? statusTag('Historical Testnet Evidence', 'tag-teal')
+      : statusTag('Live Control-Plane BFF', 'tag-mint');
 
-    if (data.upstreamAvailable === false) {
-      html += '<div class="banner banner-error">' +
-        '<div>' +
-          '<p class="banner-title">Upstream Service Unavailable</p>' +
-          '<p class="banner-text">' + esc(data.upstreamError || 'Control-Plane upstream is unreachable. Metrics are marked Unavailable rather than zero or PASS.') + '</p>' +
-        '</div>' +
-        '<div>' + badge('UNAVAILABLE', 'badge-red') + '</div>' +
-      '</div>';
-    } else if (data.stale) {
-      html += '<div class="banner banner-warn">' +
-        '<div>' +
-          '<p class="banner-title">Stale Health Snapshot Detected</p>' +
-          '<p class="banner-text">The latest Keeper health check exceeds the configured freshness threshold. Verify Keeper liveness before relying on operational posture.</p>' +
-        '</div>' +
-        '<div>' + badge('STALE DATA', 'badge-amber') + '</div>' +
-      '</div>';
-    }
-
+    let liveHtml = '';
     if (data.liveChainVerification) {
       const lv = data.liveChainVerification;
-      const bannerCls = lv.status === 'VERIFIED' ? 'banner-info' : (lv.status === 'FAILED' ? 'banner-error' : 'banner-warn');
-      html += '<div class="banner ' + bannerCls + '">' +
-        '<div>' +
-          '<p class="banner-title">Live Stellar Testnet On-Chain Verification (Read-Only RPC &amp; Horizon)</p>' +
-          '<p class="banner-text">' + esc(lv.note) + ' Checked: ' + esc(formatTs(lv.checkedAt)) + ' (' + esc(lv.transactionsVerified) + '/' + esc(lv.transactionsChecked) + ' historical txs confirmed on Horizon).</p>' +
+      const lvLabel = lv.status === 'VERIFIED'
+        ? 'On-Chain Verified (' + lv.transactionsVerified + '/' + lv.transactionsChecked + ' Txs)'
+        : 'On-Chain Check: ' + humanLabel(lv.status);
+      liveHtml = '<span class="provenance-divider" aria-hidden="true"></span>' +
+        '<span class="provenance-item">' + statusTag(lvLabel, tagToneForStatus(lv.status)) + '</span>';
+    }
+
+    const contractId = (data.vaultHealth && data.vaultHealth.contractId)
+      ? data.vaultHealth.contractId
+      : (data.items && data.items[0] && data.items[0].vaultContractId)
+        ? data.items[0].vaultContractId
+        : (isHistorical ? 'CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY' : null);
+    const contractHtml = contractId
+      ? '<span class="provenance-divider" aria-hidden="true"></span>' +
+        '<span class="provenance-item">Contract <span class="mono">' + esc(shortHash(contractId)) + '</span></span>'
+      : '';
+
+    let html =
+      '<div class="provenance-strip">' +
+        '<div class="provenance-items">' +
+          '<span class="provenance-item">' + sourceTag + '</span>' +
+          liveHtml +
+          contractHtml +
         '</div>' +
-        '<div>' + badge('LIVE ON-CHAIN: ' + lv.status, badgeClassForStatus(lv.status)) + '</div>' +
+        '<span class="provenance-ts">Snapshot: ' + esc(formatTs(data.fetchedAt)) + '</span>' +
+      '</div>';
+
+    if (data.upstreamAvailable === false) {
+      html += '<div class="alert-strip alert-strip-danger">' +
+        '<div class="alert-strip-body">' +
+          '<p class="alert-strip-title">Upstream Control-Plane Unavailable</p>' +
+          '<p class="alert-strip-text">' + esc(data.upstreamError || 'Control-Plane upstream is unreachable. Metrics are marked Unavailable rather than zero or verified.') + '</p>' +
+        '</div>' +
+        statusTag('Unavailable', 'tag-danger') +
+      '</div>';
+    } else if (data.stale) {
+      html += '<div class="alert-strip alert-strip-gold">' +
+        '<div class="alert-strip-body">' +
+          '<p class="alert-strip-title">Stale Health Snapshot</p>' +
+          '<p class="alert-strip-text">The latest Keeper health check exceeds the freshness threshold. Verify Keeper liveness before relying on operational posture.</p>' +
+        '</div>' +
+        statusTag('Stale Snapshot', 'tag-gold') +
       '</div>';
     }
+
+    if (data.liveChainVerification && (data.liveChainVerification.status === 'FAILED' || data.liveChainVerification.status === 'UNAVAILABLE')) {
+      const lv = data.liveChainVerification;
+      const cls = lv.status === 'FAILED' ? 'alert-strip-danger' : 'alert-strip-gold';
+      html += '<div class="alert-strip ' + cls + '">' +
+        '<div class="alert-strip-body">' +
+          '<p class="alert-strip-title">Live Stellar Testnet Verification: ' + esc(humanLabel(lv.status)) + '</p>' +
+          '<p class="alert-strip-text">' + esc(lv.note) + '</p>' +
+        '</div>' +
+        statusTag(humanLabel(lv.status), tagToneForStatus(lv.status)) +
+      '</div>';
+    }
+
     return html;
+  }
+
+  function renderAllocationBarForAsset(asset, isHistorical) {
+    let swept = 0n;
+    let pending = 0n;
+    let quarantined = 0n;
+    try {
+      swept = BigInt(String(asset.confirmedSettlementAmountStroops || '0'));
+      pending = BigInt(String(asset.pendingSweepAmountStroops || '0'));
+      quarantined = BigInt(String(asset.quarantinedAmountStroops || '0'));
+    } catch {
+      return '<div class="alloc-unavailable">Unable to parse asset totals for ' + esc(asset.assetLabel) + '.</div>';
+    }
+
+    const total = swept + pending + quarantined;
+    let wSwept = 0;
+    let wPending = 0;
+    let wQuarantined = 0;
+    let pctSwept = '0.0%';
+    let pctPending = '0.0%';
+    let pctQuarantined = '0.0%';
+
+    if (total > 0n) {
+      const sweptBp = Number((swept * 10000n) / total);
+      const pendingBp = Number((pending * 10000n) / total);
+      const quarBp = Math.max(0, 10000 - sweptBp - pendingBp);
+
+      wSwept = Math.round((sweptBp / 10000) * 1000);
+      wPending = Math.round((pendingBp / 10000) * 1000);
+      wQuarantined = Math.max(0, 1000 - wSwept - wPending);
+
+      pctSwept = (sweptBp / 100).toFixed(1) + '%';
+      pctPending = (pendingBp / 100).toFixed(1) + '%';
+      pctQuarantined = (quarBp / 100).toFixed(1) + '%';
+    }
+
+    const xPending = wSwept;
+    const xQuarantined = wSwept + wPending;
+
+    return '<div class="alloc-asset-block">' +
+      '<div class="alloc-header">' +
+        '<span class="alloc-asset-name">' + esc(asset.assetLabel) + ' <span class="kpi-sub-muted">&middot; ' + esc(formatInt(asset.attributedDepositCount)) + ' attributed</span></span>' +
+        '<span class="alloc-total">' + (isHistorical ? 'Historical Observed: ' : 'Total Observed: ') + esc(formatXlm(total.toString(), asset.assetLabel)) + '</span>' +
+      '</div>' +
+      '<div class="alloc-bar-frame">' +
+        '<svg class="alloc-bar-svg" viewBox="0 0 1000 12" preserveAspectRatio="none" role="img" aria-label="Custody allocation breakdown for ' + esc(asset.assetLabel) + '">' +
+          '<rect class="alloc-seg-track" x="0" y="0" width="1000" height="12" />' +
+          (wSwept > 0 ? '<rect class="alloc-seg-swept" x="0" y="0" width="' + wSwept + '" height="12" />' : '') +
+          (wPending > 0 ? '<rect class="alloc-seg-pending" x="' + xPending + '" y="0" width="' + wPending + '" height="12" />' : '') +
+          (wQuarantined > 0 ? '<rect class="alloc-seg-quarantined" x="' + xQuarantined + '" y="0" width="' + wQuarantined + '" height="12" />' : '') +
+        '</svg>' +
+      '</div>' +
+      '<div class="alloc-legend">' +
+        '<div class="alloc-legend-item">' +
+          '<span class="alloc-legend-label"><span class="swatch swatch-teal" aria-hidden="true"></span>Settled Sweeps</span>' +
+          '<span class="alloc-legend-val">' + esc(formatXlm(swept.toString(), asset.assetLabel)) + '</span>' +
+          '<span class="alloc-legend-meta">' + esc(pctSwept) + ' · ' + esc(formatInt(asset.confirmedSettlementBatchCount)) + ' batch(es)</span>' +
+        '</div>' +
+        '<div class="alloc-legend-item">' +
+          '<span class="alloc-legend-label"><span class="swatch swatch-mint" aria-hidden="true"></span>Pending Sweep</span>' +
+          '<span class="alloc-legend-val">' + esc(formatXlm(pending.toString(), asset.assetLabel)) + '</span>' +
+          '<span class="alloc-legend-meta">' + esc(pctPending) + ' · ' + esc(formatInt(asset.pendingSweepDepositCount)) + ' deposit(s)</span>' +
+        '</div>' +
+        '<div class="alloc-legend-item">' +
+          '<span class="alloc-legend-label"><span class="swatch swatch-gold" aria-hidden="true"></span>Quarantined</span>' +
+          '<span class="alloc-legend-val">' + esc(formatXlm(quarantined.toString(), asset.assetLabel)) + '</span>' +
+          '<span class="alloc-legend-meta">' + esc(pctQuarantined) + ' · ' + esc(formatInt(asset.quarantinedDepositCount)) + ' excluded</span>' +
+        '</div>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function renderCustodyAllocationCard(data) {
+    const isHistorical = data.evidenceClass === 'HISTORICAL_TESTNET_EVIDENCE';
+    const headerBadge = data.upstreamAvailable === false
+      ? statusTag('Unavailable', 'tag-danger')
+      : data.stale
+        ? statusTag('Stale Snapshot', 'tag-gold')
+        : isHistorical
+          ? statusTag('Historical E2E Split', 'tag-teal')
+          : statusTag('Verified Aggregates', 'tag-mint');
+
+    let bodyHtml = '';
+    if (data.upstreamAvailable === false) {
+      bodyHtml = '<div class="alloc-unavailable">Upstream Control-Plane is unreachable. Custody allocation percentages and totals are marked Unavailable rather than displaying zero.</div>';
+    } else if (!data.assetAggregates || data.assetAggregates.length === 0) {
+      bodyHtml = '<div class="alloc-unavailable">No verified asset deposit or settlement aggregates recorded yet.</div>';
+    } else {
+      bodyHtml = '<div class="alloc-stack">' +
+        data.assetAggregates.map(function (a) {
+          return renderAllocationBarForAsset(a, isHistorical);
+        }).join('') +
+      '</div>';
+    }
+
+    const multiNote = data.assetAggregates && data.assetAggregates.length > 1
+      ? 'Distinct assets are rendered independently and never summed together. '
+      : '';
+
+    return '<section class="card">' +
+      '<div class="card-header">' +
+        '<div class="card-title-group">' +
+          '<h2 class="card-title">Custody Allocation &amp; Isolation</h2>' +
+          '<p class="card-caption">Attributed settlement volume vs. quarantined bare transfers</p>' +
+        '</div>' +
+        headerBadge +
+      '</div>' +
+      bodyHtml +
+      '<p class="alloc-footnote">' + esc(multiNote + data.metricsScopeNote) + '</p>' +
+    '</section>';
+  }
+
+  function renderPipelineCard() {
+    return '<section class="card">' +
+      '<div class="card-header">' +
+        '<div class="card-title-group">' +
+          '<h2 class="card-title">CAP-84 Custody Pipeline</h2>' +
+          '<p class="card-caption">Operational separation on Stellar Protocol 30</p>' +
+        '</div>' +
+        statusTag('Testnet Only · Not Audited', 'tag-gold') +
+      '</div>' +
+      '<ol class="pipeline-list">' +
+        '<li class="pipeline-step pipeline-step-mint">' +
+          '<span class="pipeline-num">1</span>' +
+          '<div>' +
+            '<p class="pipeline-title">Native CAP-84 W-Address Ingress</p>' +
+            '<p class="pipeline-desc">Stellar Protocol 30 / CAP-84 specifies muxed contract addresses (<code>W</code>-addresses) and emits <code>to_muxed_id</code> in SAC transfer events.</p>' +
+          '</div>' +
+        '</li>' +
+        '<li class="pipeline-step pipeline-step-gold">' +
+          '<span class="pipeline-num">2</span>' +
+          '<div>' +
+            '<p class="pipeline-title">Zero-Key Indexer &amp; Quarantine</p>' +
+            '<p class="pipeline-desc">Attributes valid muxed deposits to customer records; quarantines bare <code>C</code>-address transfers fail-closed so unattributed funds never sweep.</p>' +
+          '</div>' +
+        '</li>' +
+        '<li class="pipeline-step">' +
+          '<span class="pipeline-num">3</span>' +
+          '<div>' +
+            '<p class="pipeline-title">Sweeper-Only Settler</p>' +
+            '<p class="pipeline-desc">Executes monotonic nonce-ordered sweeps to allowlisted treasuries via <code>WFlowVault</code> with crash-safe restart recovery.</p>' +
+          '</div>' +
+        '</li>' +
+        '<li class="pipeline-step">' +
+          '<span class="pipeline-num">4</span>' +
+          '<div>' +
+            '<p class="pipeline-title">Read-Only Keeper Reconciliation</p>' +
+            '<p class="pipeline-desc">Verifies on-chain vault balance vs. indexed state (<code>&Delta; 0</code>) and pinned Wasm hash; triggers off-chain PostgreSQL halts only.</p>' +
+          '</div>' +
+        '</li>' +
+      '</ol>' +
+    '</section>';
+  }
+
+  function renderProofTimelineCard(data) {
+    if (data.evidenceClass !== 'HISTORICAL_TESTNET_EVIDENCE') return '';
+    const lv = data.liveChainVerification;
+    const verifyBadge = lv && lv.status === 'VERIFIED'
+      ? statusTag('6/6 Confirmed on Horizon', 'tag-mint')
+      : statusTag('Recorded Dec 21, 2026', 'tag-teal');
+
+    const nodes = PROOF_TIMELINE.map(function (item) {
+      const nodeCls = item.tone === 'gold' ? 'timeline-node timeline-node-gold' : 'timeline-node';
+      const url = 'https://stellar.expert/explorer/testnet/tx/' + item.hash;
+      return '<a class="' + nodeCls + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' +
+        '<div class="timeline-step-row">' +
+          '<span class="status-tag tag-' + esc(item.tone) + '">Tx ' + esc(item.step) + '</span>' +
+          '<span class="timeline-ledger">#' + esc(formatInt(item.ledger)) + '</span>' +
+        '</div>' +
+        '<span class="timeline-label">' + esc(item.label) + '</span>' +
+        '<span class="timeline-detail">' + esc(item.detail) + '</span>' +
+        '<span class="timeline-hash">' + esc(shortHash(item.hash)) + ' &nearr;</span>' +
+      '</a>';
+    }).join('');
+
+    return '<section class="card section-gap">' +
+      '<div class="card-header">' +
+        '<div class="card-title-group">' +
+          '<h2 class="card-title">Verified Clean-Clone Testnet Lifecycle</h2>' +
+          '<p class="card-caption">Complete 6-transaction historical demonstration sequence on Stellar Testnet (click any transaction to open Stellar Expert)</p>' +
+        '</div>' +
+        verifyBadge +
+      '</div>' +
+      '<div class="timeline-grid">' + nodes + '</div>' +
+    '</section>';
   }
 
   async function inspectDeposit(depositId) {
@@ -742,27 +1855,35 @@ export const OPS_CONSOLE_JS = `(function () {
       const res = await apiGet('/api/deposits/' + encodeURIComponent(depositId));
       const d = res.deposit;
       const html =
-        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-          badge(d.status) + badge(d.classification) + badge(d.dataSource === 'HISTORICAL_TESTNET_EVIDENCE' ? 'HISTORICAL EVIDENCE' : 'LIVE RECORD', 'badge-blue') +
+        '<div class="drawer-badges">' +
+          statusTag(humanLabel(d.status), tagToneForStatus(d.status)) +
+          statusTag(humanLabel(d.classification), tagToneForStatus(d.classification)) +
+          statusTag(d.dataSource === 'HISTORICAL_TESTNET_EVIDENCE' ? 'Historical Evidence' : 'Live Record', 'tag-teal') +
         '</div>' +
-        (d.note ? '<p class="banner-text">' + esc(d.note) + '</p>' : '') +
+        (d.note ? '<p class="drawer-note">' + esc(d.note) + '</p>' : '') +
+        '<p class="drawer-section-title">Custody &amp; Attribution</p>' +
         '<dl class="kv-list">' +
           '<dt>Deposit ID</dt><dd class="mono">' + esc(d.depositId) + '</dd>' +
-          '<dt>Amount</dt><dd class="num"><strong>' + esc(formatXlm(d.amountStroops)) + '</strong> (' + esc(d.amountStroops) + ' stroops)</dd>' +
-          '<dt>Asset</dt><dd>' + esc(d.assetLabel) + '<br/><span class="mono">' + esc(d.sacContractId) + '</span></dd>' +
+          '<dt>Amount</dt><dd class="num"><strong>' + esc(formatXlm(d.amountStroops, d.assetLabel)) + '</strong> <span class="text-muted">(' + esc(formatInt(d.amountStroops)) + ' stroops)</span></dd>' +
+          '<dt>Asset</dt><dd>' + esc(d.assetLabel) + '<span class="cell-sub mono">' + esc(d.sacContractId) + '</span></dd>' +
+          '<dt>Classification Code</dt><dd class="mono">' + esc(d.classification) + '</dd>' +
+          '<dt>Status Code</dt><dd class="mono">' + esc(d.status) + '</dd>' +
           '<dt>Customer Ref</dt><dd>' + (d.customerRef ? esc(d.customerRef) : '<span class="text-muted">Not recorded / Unattributed</span>') + '</dd>' +
-          '<dt>CAP-84 W-Address</dt><dd class="mono">' + (d.wAddress ? esc(d.wAddress) : (d.classification === 'UNATTRIBUTED_NO_MUXED_ID' ? 'None (bare C-address transfer)' : 'Not recorded in historical summary')) + '</dd>' +
-          '<dt>Muxed ID (u64)</dt><dd class="mono">' + (d.toMuxedId ? esc(d.toMuxedId) : 'None / Not recorded') + '</dd>' +
+          '<dt>CAP-84 W-Address</dt><dd class="mono">' + (d.wAddress ? esc(d.wAddress) : (d.classification === 'UNATTRIBUTED_NO_MUXED_ID' ? 'None (bare C-address transfer)' : '<span class="text-muted">Not recorded in historical summary</span>')) + '</dd>' +
+          '<dt>Muxed ID (u64)</dt><dd class="mono">' + (d.toMuxedId ? esc(d.toMuxedId) : '<span class="text-muted">None / Not recorded</span>') + '</dd>' +
+        '</dl>' +
+        '<p class="drawer-section-title">On-Chain Evidence &amp; Settlement</p>' +
+        '<dl class="kv-list">' +
           '<dt>Vault Contract</dt><dd class="mono">' + esc(d.vaultContractId) + '</dd>' +
-          '<dt>Ledger Sequence</dt><dd class="num">' + esc(d.ledger) + '</dd>' +
-          '<dt>Transaction Hash</dt><dd class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(d.txHash) + '</a></dd>' +
-          '<dt>Settlement Batch</dt><dd class="mono">' + (d.sweepBatchId ? esc(d.sweepBatchId) : 'Not swept (quarantined or pending)') + '</dd>' +
+          '<dt>Ledger Sequence</dt><dd class="num">#' + esc(formatInt(d.ledger)) + '</dd>' +
+          '<dt>Transaction Hash</dt><dd class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(d.txHash) + ' &nearr;</a></dd>' +
+          '<dt>Settlement Batch</dt><dd class="mono">' + (d.sweepBatchId ? esc(d.sweepBatchId) : '<span class="text-muted">Not swept (quarantined or pending)</span>') + '</dd>' +
           '<dt>Created At</dt><dd>' + esc(formatTs(d.createdAt)) + '</dd>' +
           '<dt>Updated At</dt><dd>' + esc(formatTs(d.updatedAt)) + '</dd>' +
         '</dl>';
       openDrawer('Deposit Detail', html);
     } catch (err) {
-      openDrawer('Deposit Detail', '<div class="banner banner-error"><p class="banner-text">' + esc(err.message) + '</p></div>');
+      openDrawer('Deposit Detail', '<div class="alert-strip alert-strip-danger"><p class="alert-strip-text">' + esc(err.message) + '</p></div>');
     }
   }
 
@@ -773,7 +1894,7 @@ export const OPS_CONSOLE_JS = `(function () {
       const s = res.settlement;
       const depositsHtml = (s.deposits && s.deposits.length > 0)
         ? s.deposits.map(function (dep) {
-            return '<tr><td class="mono">' + esc(dep.depositId) + '</td><td class="num">' + esc(formatXlm(dep.amountStroops)) + '</td></tr>';
+            return '<tr><td class="mono">' + esc(dep.depositId) + '</td><td class="num align-right"><strong>' + esc(formatXlm(dep.amountStroops, s.assetLabel)) + '</strong></td></tr>';
           }).join('')
         : '<tr><td colspan="2" class="empty-state">No deposit membership rows available.</td></tr>';
 
@@ -781,38 +1902,40 @@ export const OPS_CONSOLE_JS = `(function () {
         ? s.attempts.map(function (a) {
             return '<tr>' +
               '<td>' + esc(a.phase) + '</td>' +
-              '<td>' + badge(a.outcome) + '</td>' +
-              '<td class="num">' + esc(a.observedOnChainNonce ?? 'N/A') + '</td>' +
-              '<td class="num">' + esc(a.observedChainLedger ?? 'N/A') + '</td>' +
+              '<td>' + statusTag(humanLabel(a.outcome), tagToneForStatus(a.outcome)) + '</td>' +
+              '<td class="num align-right">' + esc(a.observedOnChainNonce ?? '—') + '</td>' +
+              '<td class="num align-right">' + esc(a.observedChainLedger ? '#' + formatInt(a.observedChainLedger) : '—') + '</td>' +
               '<td>' + esc(formatTs(a.createdAt)) + '</td>' +
             '</tr>';
           }).join('')
         : '<tr><td colspan="5" class="empty-state">Individual RPC submission attempt rows are not stored in the historical proof summary (available in live Control-Plane mode).</td></tr>';
 
       const html =
-        '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
-          badge(s.state) + (s.isRescue ? badge('RESCUE', 'badge-amber') : badge('AUTHORIZED SWEEP', 'badge-teal')) +
+        '<div class="drawer-badges">' +
+          statusTag(humanLabel(s.state), tagToneForStatus(s.state)) +
+          (s.isRescue ? statusTag('Out-of-Band Rescue', 'tag-gold') : statusTag('Authorized Sweep', 'tag-teal')) +
         '</div>' +
-        (s.note ? '<p class="banner-text">' + esc(s.note) + '</p>' : '') +
+        (s.note ? '<p class="drawer-note">' + esc(s.note) + '</p>' : '') +
+        '<p class="drawer-section-title">Batch Specification</p>' +
         '<dl class="kv-list">' +
           '<dt>Batch ID</dt><dd class="mono">' + esc(s.sweepBatchId) + '</dd>' +
-          '<dt>Sweep Nonce</dt><dd class="num">' + esc(s.expectedNonce ?? 'Unavailable') + '</dd>' +
-          '<dt>Amount Swept</dt><dd class="num"><strong>' + esc(formatXlm(s.amountStroops)) + '</strong> (' + esc(s.amountStroops) + ' stroops)</dd>' +
+          '<dt>Sweep Nonce</dt><dd class="num">#' + esc(s.expectedNonce ?? 'Unavailable') + '</dd>' +
+          '<dt>Amount Swept</dt><dd class="num"><strong>' + esc(formatXlm(s.amountStroops, s.assetLabel)) + '</strong> <span class="text-muted">(' + esc(formatInt(s.amountStroops)) + ' stroops)</span></dd>' +
           '<dt>Asset</dt><dd>' + esc(s.assetLabel) + '</dd>' +
           '<dt>Vault Contract</dt><dd class="mono">' + esc(s.vaultContractId) + '</dd>' +
           '<dt>Treasury Destination</dt><dd class="mono">' + esc(s.destinationAddress ?? 'Allowlisted Testnet Treasury (disposable E2E run)') + '</dd>' +
-          '<dt>Confirmed Ledger</dt><dd class="num">' + esc(s.confirmedLedger ?? 'Not recorded') + '</dd>' +
-          '<dt>Transaction Hash</dt><dd class="mono">' + (s.txHash && s.stellarExpertUrl ? '<a href="' + esc(s.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(s.txHash) + '</a>' : 'Pending / Not recorded') + '</dd>' +
-          '<dt>Fee Charged</dt><dd class="num">' + (s.feeStroops ? esc(s.feeStroops) + ' stroops' : 'Not recorded') + '</dd>' +
+          '<dt>Confirmed Ledger</dt><dd class="num">' + (s.confirmedLedger ? '#' + esc(formatInt(s.confirmedLedger)) : '<span class="text-muted">Not recorded</span>') + '</dd>' +
+          '<dt>Transaction Hash</dt><dd class="mono">' + (s.txHash && s.stellarExpertUrl ? '<a href="' + esc(s.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(s.txHash) + ' &nearr;</a>' : '<span class="text-muted">Pending / Not recorded</span>') + '</dd>' +
+          '<dt>Fee Charged</dt><dd class="num">' + (s.feeStroops ? esc(formatInt(s.feeStroops)) + ' stroops' : '<span class="text-muted">Not recorded</span>') + '</dd>' +
           '<dt>Error Code</dt><dd>' + esc(s.errorCode ?? 'None') + '</dd>' +
         '</dl>' +
-        '<h4 style="margin:8px 0 0 0;font-size:13px;">Included Deposits</h4>' +
-        '<div class="table-wrap"><table><thead><tr><th>Deposit ID</th><th>Amount</th></tr></thead><tbody>' + depositsHtml + '</tbody></table></div>' +
-        '<h4 style="margin:8px 0 0 0;font-size:13px;">Settlement Attempts</h4>' +
-        '<div class="table-wrap"><table><thead><tr><th>Phase</th><th>Outcome</th><th>Nonce</th><th>Ledger</th><th>Timestamp</th></tr></thead><tbody>' + attemptsHtml + '</tbody></table></div>';
+        '<p class="drawer-section-title">Included Deposits</p>' +
+        '<div class="table-card-standalone"><div class="table-wrap"><table><thead><tr><th>Deposit ID</th><th class="align-right">Amount</th></tr></thead><tbody>' + depositsHtml + '</tbody></table></div></div>' +
+        '<p class="drawer-section-title">Settlement Attempts</p>' +
+        '<div class="table-card-standalone"><div class="table-wrap"><table><thead><tr><th>Phase</th><th>Outcome</th><th class="align-right">Nonce</th><th class="align-right">Ledger</th><th>Timestamp</th></tr></thead><tbody>' + attemptsHtml + '</tbody></table></div></div>';
       openDrawer('Settlement Batch Detail', html);
     } catch (err) {
-      openDrawer('Settlement Batch Detail', '<div class="banner banner-error"><p class="banner-text">' + esc(err.message) + '</p></div>');
+      openDrawer('Settlement Batch Detail', '<div class="alert-strip alert-strip-danger"><p class="alert-strip-text">' + esc(err.message) + '</p></div>');
     }
   }
 
@@ -823,107 +1946,116 @@ export const OPS_CONSOLE_JS = `(function () {
       const m = data.metrics;
       const vh = data.vaultHealth;
       const rec = data.reconciliation;
+      const isHistorical = data.evidenceClass === 'HISTORICAL_TESTNET_EVIDENCE';
+      const scopeTag = isHistorical ? 'Historical E2E' : 'Tenant Total';
 
       const recentDepRows = data.recentDeposits.length
         ? data.recentDeposits.map(function (d) {
             return '<tr class="clickable" data-deposit-id="' + esc(d.depositId) + '">' +
-              '<td class="num"><strong>' + esc(formatXlm(d.amountStroops)) + '</strong></td>' +
-              '<td>' + badge(d.classification) + '</td>' +
-              '<td>' + badge(d.status) + '</td>' +
-              '<td class="num">' + esc(d.ledger) + '</td>' +
-              '<td class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(d.txHash)) + '</a></td>' +
+              '<td class="mono"><span class="cell-primary">' + esc(shortHash(d.depositId)) + '</span><span class="cell-sub">' + esc(d.assetLabel) + '</span></td>' +
+              '<td>' + statusTag(humanLabel(d.classification), tagToneForStatus(d.classification)) + '</td>' +
+              '<td>' + statusTag(humanLabel(d.status), tagToneForStatus(d.status)) + '</td>' +
+              '<td class="num align-right"><span class="cell-primary">' + esc(formatXlm(d.amountStroops, d.assetLabel)) + '</span><span class="cell-sub">' + esc(formatInt(d.amountStroops)) + ' stroops</span></td>' +
+              '<td class="num align-right mono">#' + esc(formatInt(d.ledger)) + '</td>' +
+              '<td class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(d.txHash)) + ' &nearr;</a></td>' +
+              '<td class="row-chevron" aria-hidden="true">&rsaquo;</td>' +
             '</tr>';
           }).join('')
-        : '<tr><td colspan="5" class="empty-state">No deposit records available.</td></tr>';
+        : '<tr><td colspan="7" class="empty-state">No deposit records available.</td></tr>';
 
       const recentSetRows = data.recentSettlements.length
         ? data.recentSettlements.map(function (s) {
             return '<tr class="clickable" data-settlement-id="' + esc(s.sweepBatchId) + '">' +
-              '<td class="num">#' + esc(s.expectedNonce ?? '?') + '</td>' +
-              '<td class="num"><strong>' + esc(formatXlm(s.amountStroops)) + '</strong></td>' +
-              '<td>' + badge(s.state) + '</td>' +
-              '<td class="num">' + esc(s.confirmedLedger ?? 'N/A') + '</td>' +
-              '<td class="mono">' + (s.txHash && s.stellarExpertUrl ? '<a href="' + esc(s.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(s.txHash)) + '</a>' : 'N/A') + '</td>' +
+              '<td class="mono"><span class="cell-primary">' + esc(shortHash(s.sweepBatchId)) + '</span><span class="cell-sub">' + esc(s.assetLabel) + '</span></td>' +
+              '<td class="num mono">Nonce #' + esc(s.expectedNonce ?? '?') + '</td>' +
+              '<td>' + statusTag(humanLabel(s.state), tagToneForStatus(s.state)) + '</td>' +
+              '<td class="num align-right"><span class="cell-primary">' + esc(formatXlm(s.amountStroops, s.assetLabel)) + '</span><span class="cell-sub">' + esc(formatInt(s.amountStroops)) + ' stroops</span></td>' +
+              '<td class="num align-right mono">' + (s.confirmedLedger ? '#' + esc(formatInt(s.confirmedLedger)) : '—') + '</td>' +
+              '<td class="mono">' + (s.txHash && s.stellarExpertUrl ? '<a href="' + esc(s.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(s.txHash)) + ' &nearr;</a>' : '<span class="text-muted">—</span>') + '</td>' +
+              '<td class="row-chevron" aria-hidden="true">&rsaquo;</td>' +
             '</tr>';
           }).join('')
-        : '<tr><td colspan="5" class="empty-state">No settlement batches available.</td></tr>';
+        : '<tr><td colspan="7" class="empty-state">No settlement batches available.</td></tr>';
 
-      const assetBreakdownHtml = (data.assetAggregates && data.assetAggregates.length > 1)
-        ? '<div class="card section-gap">' +
-            '<div class="card-header"><h2 class="card-title">Per-Asset Operational Totals (Never Mixed Across Assets)</h2>' + badge(data.assetAggregates.length + ' ASSETS', 'badge-teal') + '</div>' +
-            '<div class="table-wrap"><table><thead><tr><th>Asset</th><th>Attributed</th><th>Quarantined</th><th>Pending Sweep</th><th>Confirmed Settled</th></tr></thead><tbody>' +
-            data.assetAggregates.map(function (a) {
-              return '<tr>' +
-                '<td><strong>' + esc(a.assetLabel) + '</strong><br/><span class="mono">' + esc(shortHash(a.sacContractId)) + '</span></td>' +
-                '<td class="num">' + esc(a.attributedDepositCount) + ' (' + esc(a.attributedAmountStroops) + ' stroops)</td>' +
-                '<td class="num">' + esc(a.quarantinedDepositCount) + ' (' + esc(a.quarantinedAmountStroops) + ' stroops)</td>' +
-                '<td class="num">' + esc(a.pendingSweepDepositCount) + ' (' + esc(a.pendingSweepAmountStroops) + ' stroops)</td>' +
-                '<td class="num">' + esc(a.confirmedSettlementBatchCount) + ' batches (' + esc(a.confirmedSettlementAmountStroops) + ' stroops)</td>' +
-              '</tr>';
-            }).join('') +
-            '</tbody></table></div></div>'
-        : '';
+      const contractUrl = vh.contractId
+        ? 'https://stellar.expert/explorer/testnet/contract/' + encodeURIComponent(vh.contractId)
+        : null;
 
       root.innerHTML =
         '<div class="page-header">' +
           '<div>' +
             '<h1 class="page-title">Operations Overview</h1>' +
-            '<p class="page-subtitle">Read-only visibility into CAP-84 deposit attribution, quarantine isolation, authorized settlement, and reconciliation posture.</p>' +
+            '<p class="page-subtitle">Read-only custody posture covering CAP-84 deposit attribution, quarantine isolation, nonce-ordered settlement, and reconciliation.</p>' +
           '</div>' +
         '</div>' +
-        renderDataSourceBanners(data) +
-        '<div class="kpi-grid">' +
-          '<div class="card">' +
-            '<p class="kpi-label">Attributed Deposits</p>' +
-            '<p class="kpi-value">' + (m.attributedDepositCount !== null ? esc(m.attributedDepositCount) : 'Unavailable') + '</p>' +
-            '<p class="kpi-sub">' + (m.totalDepositedStroops !== null ? esc(formatXlm(m.totalDepositedStroops)) + ' (' + esc(m.totalDepositedStroops) + ' stroops)' : 'See per-asset breakdown') + '</p>' +
+        renderProvenanceStrip(data) +
+        '<div class="kpi-primary-grid">' +
+          '<div class="kpi-card kpi-card-mint">' +
+            '<div class="kpi-head"><p class="kpi-label">Attributed Deposits</p><span class="kpi-scope">' + esc(scopeTag) + '</span></div>' +
+            '<p class="kpi-value">' + (m.attributedDepositCount !== null ? esc(formatInt(m.attributedDepositCount)) : 'Unavailable') + '</p>' +
+            '<p class="kpi-sub">' + (m.totalDepositedStroops !== null ? esc(formatXlm(m.totalDepositedStroops, m.assetLabel)) + ' <span class="kpi-sub-muted">(' + esc(formatInt(m.totalDepositedStroops)) + ' stroops)</span>' : 'See per-asset breakdown below') + '</p>' +
           '</div>' +
-          '<div class="card">' +
-            '<p class="kpi-label">Quarantined Deposits</p>' +
-            '<p class="kpi-value">' + (m.quarantinedDepositCount !== null ? esc(m.quarantinedDepositCount) : 'Unavailable') + '</p>' +
-            '<p class="kpi-sub">' + (m.quarantinedAmountStroops !== null ? esc(formatXlm(m.quarantinedAmountStroops)) + ' held out of sweeps' : 'See per-asset breakdown') + '</p>' +
+          '<div class="kpi-card kpi-card-teal">' +
+            '<div class="kpi-head"><p class="kpi-label">Settled Sweep Volume</p><span class="kpi-scope">' + esc(scopeTag) + '</span></div>' +
+            '<p class="kpi-value">' + (m.settledAmountStroops !== null ? esc(formatXlm(m.settledAmountStroops, m.assetLabel)) : (data.assetAggregates && data.assetAggregates.length > 1 ? 'Multi-Asset' : 'Unavailable')) + '</p>' +
+            '<p class="kpi-sub">' + (m.settledBatchCount !== null ? esc(formatInt(m.settledBatchCount)) + ' confirmed sweep batches' : 'Summary unavailable') + '</p>' +
           '</div>' +
-          '<div class="card">' +
-            '<p class="kpi-label">Settled Volume</p>' +
-            '<p class="kpi-value">' + (m.settledAmountStroops !== null ? esc(formatXlm(m.settledAmountStroops)) : (data.assetAggregates && data.assetAggregates.length > 1 ? 'Multi-Asset' : 'Unavailable')) + '</p>' +
-            '<p class="kpi-sub">' + (m.settledBatchCount !== null ? esc(m.settledBatchCount) + ' confirmed sweep batches' : 'Summary unavailable') + '</p>' +
-          '</div>' +
-          '<div class="card">' +
-            '<p class="kpi-label">Vault Health</p>' +
-            '<p class="kpi-value">' + badge(vh.operationalStatus) + '</p>' +
-            '<p class="kpi-sub mono">' + esc(vh.contractId ? shortHash(vh.contractId) : 'No vault configured') + ' &middot; Paused: ' + esc(vh.pausedOnChain === null ? 'Unknown' : String(vh.pausedOnChain)) + '</p>' +
-          '</div>' +
-          '<div class="card">' +
-            '<p class="kpi-label">Reconciliation</p>' +
-            '<p class="kpi-value">' + badge(rec.status) + '</p>' +
-            '<p class="kpi-sub">Delta: ' + (rec.deltaStroops !== null ? esc(rec.deltaStroops) + ' stroops' : 'Unavailable') + '</p>' +
-          '</div>' +
-          '<div class="card">' +
-            '<p class="kpi-label">Pinned WFlowVault v1 Wasm</p>' +
-            '<p class="kpi-value" style="font-size:15px;">' + badge(data.liveChainVerification.contractCheck.status) + '</p>' +
-            '<p class="kpi-sub mono">' + esc(shortHash(vh.pinnedWasmSha256)) + ' (16,524 bytes)</p>' +
+          '<div class="kpi-card kpi-card-gold">' +
+            '<div class="kpi-head"><p class="kpi-label">Quarantined Deposits</p><span class="kpi-scope">Excluded from Sweeps</span></div>' +
+            '<p class="kpi-value">' + (m.quarantinedDepositCount !== null ? esc(formatInt(m.quarantinedDepositCount)) : 'Unavailable') + '</p>' +
+            '<p class="kpi-sub">' + (m.quarantinedAmountStroops !== null ? esc(formatXlm(m.quarantinedAmountStroops, m.assetLabel)) + ' held in vault <span class="kpi-sub-muted">(' + esc(formatInt(m.quarantinedAmountStroops)) + ' stroops)</span>' : 'See per-asset breakdown below') + '</p>' +
           '</div>' +
         '</div>' +
-        assetBreakdownHtml +
-        '<div class="card section-gap">' +
-          '<div class="card-header"><h2 class="card-title">How W-Flow Works on Stellar CAP-84</h2>' + badge('Testnet Demonstration — Not Audited / Not Mainnet-Ready', 'badge-amber') + '</div>' +
-          '<p style="margin:0 0 8px 0;font-size:13.5px;color:var(--text-secondary);">Stellar Protocol 30 / <strong>CAP-84</strong> natively specifies muxed contract addresses (<code>W</code>-addresses) and emits <code>to_muxed_id</code> in Stellar Asset Contract (SAC) transfer events. <strong>W-Flow builds operational custody infrastructure on top of native CAP-84</strong> (it did not invent CAP-84): an immutable Soroban <code>WFlowVault</code> contract, a zero-key event Indexer that attributes <code>W</code>-address deposits and quarantines bare transfers, a Sweeper-only Settler with restart recovery, a strictly read-only Keeper monitor, and a tenant-isolated Control-Plane API.</p>' +
-          '<p style="margin:0;font-size:12.5px;color:var(--text-muted);">' + esc(data.metricsScopeNote) + '</p>' +
+        '<div class="posture-grid">' +
+          '<div class="posture-card">' +
+            '<div class="posture-top"><span class="kpi-label">Vault Custody State</span>' + statusTag(humanLabel(vh.operationalStatus), tagToneForStatus(vh.operationalStatus)) + '</div>' +
+            '<p class="posture-metric mono">' + (contractUrl ? '<a href="' + esc(contractUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(shortHash(vh.contractId)) + ' &nearr;</a>' : 'No vault configured') + '</p>' +
+            '<p class="kpi-sub kpi-sub-muted">Paused on-chain: ' + esc(vh.pausedOnChain === null ? 'Unknown' : String(vh.pausedOnChain)) + '</p>' +
+          '</div>' +
+          '<div class="posture-card">' +
+            '<div class="posture-top"><span class="kpi-label">Keeper Reconciliation</span>' + statusTag(humanLabel(rec.status), tagToneForStatus(rec.status)) + '</div>' +
+            '<p class="posture-metric">&Delta; ' + (rec.deltaStroops !== null ? esc(formatInt(rec.deltaStroops)) + ' stroops' : 'Unavailable') + '</p>' +
+            '<p class="kpi-sub kpi-sub-muted">' + esc(rec.note) + '</p>' +
+          '</div>' +
+          '<div class="posture-card">' +
+            '<div class="posture-top"><span class="kpi-label">Pinned WFlowVault v1 Wasm</span>' + statusTag(humanLabel(data.liveChainVerification.contractCheck.status), tagToneForStatus(data.liveChainVerification.contractCheck.status)) + '</div>' +
+            '<p class="posture-metric mono">' + esc(shortHash(vh.pinnedWasmSha256)) + '</p>' +
+            '<p class="kpi-sub kpi-sub-muted">16,524 bytes · Immutable v1 contract</p>' +
+          '</div>' +
         '</div>' +
-        '<div class="grid-2">' +
-          '<div class="card">' +
-            '<div class="card-header"><h2 class="card-title">Recent Deposits</h2><a href="/deposits">View all deposits &rarr;</a></div>' +
-            '<div class="table-wrap"><table><thead><tr><th>Amount</th><th>Classification</th><th>Status</th><th>Ledger</th><th>Tx</th></tr></thead><tbody>' + recentDepRows + '</tbody></table></div>' +
+        '<div class="split-analytics">' +
+          renderCustodyAllocationCard(data) +
+          renderPipelineCard() +
+        '</div>' +
+        renderProofTimelineCard(data) +
+        '<section class="card card-flush section-gap">' +
+          '<div class="card-header">' +
+            '<div class="card-title-group">' +
+              '<h2 class="card-title">Recent Deposits</h2>' +
+              '<p class="card-caption">Click any row to inspect CAP-84 attribution, quarantine reason, and Stellar Expert evidence</p>' +
+            '</div>' +
+            '<a href="/deposits">Open Deposit Explorer &rarr;</a>' +
           '</div>' +
-          '<div class="card">' +
-            '<div class="card-header"><h2 class="card-title">Recent Settlement Batches</h2><a href="/security">Settlement &amp; security &rarr;</a></div>' +
-            '<div class="table-wrap"><table><thead><tr><th>Nonce</th><th>Amount</th><th>State</th><th>Ledger</th><th>Tx</th></tr></thead><tbody>' + recentSetRows + '</tbody></table></div>' +
+          '<div class="table-wrap"><table><thead><tr>' +
+            '<th>Deposit</th><th>Classification</th><th>Status</th><th class="align-right">Amount</th><th class="align-right">Ledger</th><th>Transaction</th><th></th>' +
+          '</tr></thead><tbody>' + recentDepRows + '</tbody></table></div>' +
+        '</section>' +
+        '<section class="card card-flush">' +
+          '<div class="card-header">' +
+            '<div class="card-title-group">' +
+              '<h2 class="card-title">Recent Settlement Batches</h2>' +
+              '<p class="card-caption">Monotonic nonce-ordered treasury sweeps executed by the Sweeper-only Settler</p>' +
+            '</div>' +
+            '<a href="/security">Settlement &amp; Security &rarr;</a>' +
           '</div>' +
-        '</div>';
+          '<div class="table-wrap"><table><thead><tr>' +
+            '<th>Batch</th><th>Nonce</th><th>State</th><th class="align-right">Amount</th><th class="align-right">Confirmed Ledger</th><th>Transaction</th><th></th>' +
+          '</tr></thead><tbody>' + recentSetRows + '</tbody></table></div>' +
+        '</section>';
 
       bindRowClicks();
     } catch (err) {
-      root.innerHTML = '<div class="banner banner-error"><div><p class="banner-title">Failed to Load Overview</p><p class="banner-text">' + esc(err.message) + '</p></div></div>';
+      root.innerHTML = '<div class="alert-strip alert-strip-danger"><div class="alert-strip-body"><p class="alert-strip-title">Failed to Load Overview</p><p class="alert-strip-text">' + esc(err.message) + '</p></div></div>';
     }
   }
 
@@ -940,28 +2072,41 @@ export const OPS_CONSOLE_JS = `(function () {
 
       const rows = data.items.length
         ? data.items.map(function (d) {
+            const addrCell = d.wAddress
+              ? '<span class="mono">' + esc(shortHash(d.wAddress)) + '</span>'
+              : (d.classification === 'UNATTRIBUTED_NO_MUXED_ID'
+                  ? '<span class="text-secondary mono">Bare C-address</span>'
+                  : '<span class="text-muted" title="Not recorded in historical proof summary">&mdash;</span>');
+            const custCell = d.customerRef
+              ? esc(d.customerRef)
+              : '<span class="text-muted" title="Not recorded in historical proof summary">&mdash;</span>';
+            const tsCell = d.createdAt
+              ? esc(formatTs(d.createdAt))
+              : '<span class="text-muted" title="Not recorded in historical proof summary">&mdash;</span>';
+
             return '<tr class="clickable" data-deposit-id="' + esc(d.depositId) + '">' +
-              '<td class="mono">' + esc(shortHash(d.depositId)) + '</td>' +
-              '<td>' + (d.customerRef ? esc(d.customerRef) : '<span style="color:var(--text-muted);">Not recorded</span>') + '</td>' +
-              '<td class="mono">' + (d.wAddress ? esc(shortHash(d.wAddress)) : (d.classification === 'UNATTRIBUTED_NO_MUXED_ID' ? 'Bare C-address' : '<span style="color:var(--text-muted);">Not recorded</span>')) + '</td>' +
-              '<td class="num"><strong>' + esc(formatXlm(d.amountStroops)) + '</strong><br/><span style="font-size:11.5px;color:var(--text-muted);">' + esc(d.assetLabel) + '</span></td>' +
-              '<td>' + badge(d.classification) + '</td>' +
-              '<td>' + badge(d.status) + '</td>' +
-              '<td class="num">' + esc(d.ledger) + '</td>' +
-              '<td class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(d.txHash)) + '</a></td>' +
-              '<td>' + esc(formatTs(d.createdAt)) + '</td>' +
+              '<td class="mono"><span class="cell-primary">' + esc(shortHash(d.depositId)) + '</span><span class="cell-sub">' + esc(d.assetLabel) + '</span></td>' +
+              '<td>' + custCell + '</td>' +
+              '<td>' + addrCell + '</td>' +
+              '<td>' + statusTag(humanLabel(d.classification), tagToneForStatus(d.classification)) + '</td>' +
+              '<td>' + statusTag(humanLabel(d.status), tagToneForStatus(d.status)) + '</td>' +
+              '<td class="num align-right"><span class="cell-primary">' + esc(formatXlm(d.amountStroops, d.assetLabel)) + '</span><span class="cell-sub">' + esc(formatInt(d.amountStroops)) + ' stroops</span></td>' +
+              '<td class="num align-right mono">#' + esc(formatInt(d.ledger)) + '</td>' +
+              '<td class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(d.txHash)) + ' &nearr;</a></td>' +
+              '<td class="num">' + tsCell + '</td>' +
+              '<td class="row-chevron" aria-hidden="true">&rsaquo;</td>' +
             '</tr>';
           }).join('')
-        : '<tr><td colspan="9" class="empty-state">No deposits match the selected filters.</td></tr>';
+        : '<tr><td colspan="10" class="empty-state">No deposits match the selected filters.</td></tr>';
 
       root.innerHTML =
         '<div class="page-header">' +
           '<div>' +
             '<h1 class="page-title">Deposit Explorer</h1>' +
-            '<p class="page-subtitle">Inspect attributed CAP-84 deposits and quarantined bare transfers. Click any row to open the complete record and Stellar Expert evidence.</p>' +
+            '<p class="page-subtitle">Inspect attributed CAP-84 deposits and quarantined bare transfers. Click any row to open full audit evidence.</p>' +
           '</div>' +
         '</div>' +
-        renderDataSourceBanners(data) +
+        renderProvenanceStrip(data) +
         '<div class="filter-bar">' +
           '<div class="field"><label for="filter-status">Deposit Status</label><select id="filter-status">' +
             '<option value="">All statuses</option>' +
@@ -980,18 +2125,18 @@ export const OPS_CONSOLE_JS = `(function () {
             '<option value="OTHER_INCOMING_CREDIT"' + (state.depositsClassification === 'OTHER_INCOMING_CREDIT' ? ' selected' : '') + '>OTHER_INCOMING_CREDIT</option>' +
           '</select></div>' +
           '<div class="field"><label for="filter-limit">Page Size</label><select id="filter-limit">' +
-            '<option value="10"' + (state.depositsLimit === 10 ? ' selected' : '') + '>10</option>' +
-            '<option value="20"' + (state.depositsLimit === 20 ? ' selected' : '') + '>20</option>' +
-            '<option value="50"' + (state.depositsLimit === 50 ? ' selected' : '') + '>50</option>' +
+            '<option value="10"' + (state.depositsLimit === 10 ? ' selected' : '') + '>10 rows</option>' +
+            '<option value="20"' + (state.depositsLimit === 20 ? ' selected' : '') + '>20 rows</option>' +
+            '<option value="50"' + (state.depositsLimit === 50 ? ' selected' : '') + '>50 rows</option>' +
           '</select></div>' +
           '<button type="button" class="btn" id="filter-reset">Reset Filters</button>' +
         '</div>' +
-        '<div class="table-wrap"><table><thead><tr>' +
-          '<th>Deposit ID</th><th>Customer Ref</th><th>W-Address</th><th>Amount &amp; Asset</th><th>Classification</th><th>Status</th><th>Ledger</th><th>Tx Hash</th><th>Timestamp</th>' +
-        '</tr></thead><tbody>' + rows + '</tbody></table></div>' +
+        '<div class="table-card-standalone"><div class="table-wrap"><table><thead><tr>' +
+          '<th>Deposit</th><th>Customer Ref</th><th>W-Address</th><th>Classification</th><th>Status</th><th class="align-right">Amount</th><th class="align-right">Ledger</th><th>Tx Hash</th><th>Timestamp</th><th></th>' +
+        '</tr></thead><tbody>' + rows + '</tbody></table></div></div>' +
         '<div class="pagination-bar">' +
-          '<span style="font-size:13px;color:var(--text-secondary);">Showing ' + esc(data.items.length) + ' record(s) &middot; Bounded limit: ' + esc(data.limit) + '</span>' +
-          '<div style="display:flex;gap:8px;">' +
+          '<span class="pagination-meta">Showing ' + esc(data.items.length) + ' record(s) · Bounded page limit: ' + esc(data.limit) + '</span>' +
+          '<div class="pagination-actions">' +
             '<button type="button" class="btn" id="page-prev"' + (state.depositsCursorStack.length === 0 ? ' disabled' : '') + '>&larr; Previous</button>' +
             '<button type="button" class="btn" id="page-next"' + (!data.nextCursor ? ' disabled' : '') + '>Next &rarr;</button>' +
           '</div>' +
@@ -1042,7 +2187,7 @@ export const OPS_CONSOLE_JS = `(function () {
 
       bindRowClicks();
     } catch (err) {
-      root.innerHTML = '<div class="banner banner-error"><div><p class="banner-title">Failed to Load Deposits</p><p class="banner-text">' + esc(err.message) + '</p></div></div>';
+      root.innerHTML = '<div class="alert-strip alert-strip-danger"><div class="alert-strip-body"><p class="alert-strip-title">Failed to Load Deposits</p><p class="alert-strip-text">' + esc(err.message) + '</p></div></div>';
     }
   }
 
@@ -1056,44 +2201,52 @@ export const OPS_CONSOLE_JS = `(function () {
       const batchRows = data.settlements.length
         ? data.settlements.map(function (s) {
             return '<tr class="clickable" data-settlement-id="' + esc(s.sweepBatchId) + '">' +
-              '<td class="mono">' + esc(shortHash(s.sweepBatchId)) + '</td>' +
-              '<td class="num">Nonce ' + esc(s.expectedNonce ?? '?') + '</td>' +
-              '<td class="num"><strong>' + esc(formatXlm(s.amountStroops)) + '</strong></td>' +
-              '<td>' + badge(s.state) + '</td>' +
-              '<td class="num">' + esc(s.confirmedLedger ?? 'N/A') + '</td>' +
-              '<td class="mono">' + (s.txHash && s.stellarExpertUrl ? '<a href="' + esc(s.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(s.txHash)) + '</a>' : 'N/A') + '</td>' +
-              '<td>' + (s.isRescue ? badge('RESCUE', 'badge-amber') : badge('SWEEP', 'badge-teal')) + '</td>' +
+              '<td class="mono"><span class="cell-primary">' + esc(shortHash(s.sweepBatchId)) + '</span></td>' +
+              '<td class="num mono">Nonce #' + esc(s.expectedNonce ?? '?') + '</td>' +
+              '<td>' + statusTag(humanLabel(s.state), tagToneForStatus(s.state)) + '</td>' +
+              '<td>' + (s.isRescue ? statusTag('Rescue', 'tag-gold') : statusTag('Sweep', 'tag-teal')) + '</td>' +
+              '<td class="num align-right"><span class="cell-primary">' + esc(formatXlm(s.amountStroops, s.assetLabel)) + '</span><span class="cell-sub">' + esc(formatInt(s.amountStroops)) + ' stroops</span></td>' +
+              '<td class="num align-right mono">' + (s.confirmedLedger ? '#' + esc(formatInt(s.confirmedLedger)) : '—') + '</td>' +
+              '<td class="mono">' + (s.txHash && s.stellarExpertUrl ? '<a href="' + esc(s.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(s.txHash)) + ' &nearr;</a>' : '<span class="text-muted">—</span>') + '</td>' +
+              '<td class="row-chevron" aria-hidden="true">&rsaquo;</td>' +
             '</tr>';
           }).join('')
-        : '<tr><td colspan="7" class="empty-state">No settlement batches available.</td></tr>';
+        : '<tr><td colspan="8" class="empty-state">No settlement batches available.</td></tr>';
 
       const quarantineRows = data.quarantinedDeposits.length
         ? data.quarantinedDeposits.map(function (d) {
             return '<tr class="clickable" data-deposit-id="' + esc(d.depositId) + '">' +
-              '<td class="mono">' + esc(shortHash(d.depositId)) + '</td>' +
-              '<td class="num"><strong>' + esc(formatXlm(d.amountStroops)) + '</strong></td>' +
-              '<td>' + badge(d.classification) + '</td>' +
-              '<td>' + badge(d.status) + '</td>' +
-              '<td class="num">' + esc(d.ledger) + '</td>' +
-              '<td class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(d.txHash)) + '</a></td>' +
+              '<td class="mono"><span class="cell-primary">' + esc(shortHash(d.depositId)) + '</span></td>' +
+              '<td>' + statusTag(humanLabel(d.classification), tagToneForStatus(d.classification)) + '</td>' +
+              '<td>' + statusTag(humanLabel(d.status), tagToneForStatus(d.status)) + '</td>' +
+              '<td class="num align-right"><span class="cell-primary">' + esc(formatXlm(d.amountStroops, d.assetLabel)) + '</span><span class="cell-sub">' + esc(formatInt(d.amountStroops)) + ' stroops</span></td>' +
+              '<td class="num align-right mono">#' + esc(formatInt(d.ledger)) + '</td>' +
+              '<td class="mono"><a href="' + esc(d.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(d.txHash)) + ' &nearr;</a></td>' +
+              '<td class="row-chevron" aria-hidden="true">&rsaquo;</td>' +
             '</tr>';
           }).join('')
-        : '<tr><td colspan="6" class="empty-state">No quarantined deposits recorded.</td></tr>';
+        : '<tr><td colspan="7" class="empty-state">No quarantined deposits recorded.</td></tr>';
 
       const boundaryRows = data.securityBoundaries.map(function (b) {
+        const zeroKey = /^None\\b/i.test(b.signingAuthority);
+        const authTag = zeroKey
+          ? statusTag('Zero Signing Keys', 'tag-mint')
+          : /Sweeper role only/i.test(b.signingAuthority)
+            ? statusTag('Sweeper-Only Key', 'tag-gold')
+            : statusTag('On-Chain Roles', 'tag-teal');
         return '<tr>' +
-          '<td class="mono"><strong>' + esc(b.component) + '</strong></td>' +
+          '<td class="mono"><span class="cell-primary">' + esc(b.component) + '</span></td>' +
           '<td>' + esc(b.role) + '</td>' +
-          '<td>' + esc(b.signingAuthority) + '</td>' +
-          '<td style="color:var(--text-secondary);">' + esc(b.boundaryNote) + '</td>' +
+          '<td>' + authTag + '<span class="cell-sub">' + esc(b.signingAuthority) + '</span></td>' +
+          '<td class="text-secondary">' + esc(b.boundaryNote) + '</td>' +
         '</tr>';
       }).join('');
 
       const histRows = data.historicalDeployments.map(function (h) {
         return '<tr>' +
-          '<td><strong>' + esc(h.label) + '</strong></td>' +
-          '<td class="mono"><a href="' + esc(h.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(h.contractId) + '</a></td>' +
-          '<td style="color:var(--text-secondary);">' + esc(h.note) + '</td>' +
+          '<td><span class="cell-primary">' + esc(h.label) + '</span></td>' +
+          '<td class="mono"><a href="' + esc(h.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(h.contractId) + ' &nearr;</a></td>' +
+          '<td class="text-secondary">' + esc(h.note) + '</td>' +
         '</tr>';
       }).join('');
 
@@ -1101,60 +2254,94 @@ export const OPS_CONSOLE_JS = `(function () {
         '<div class="page-header">' +
           '<div>' +
             '<h1 class="page-title">Settlement &amp; Security</h1>' +
-            '<p class="page-subtitle">Strictly read-only audit of settlement batches, sweep nonce progression, reconciliation integrity, quarantined deposits, and signing boundaries.</p>' +
+            '<p class="page-subtitle">Read-only verification of sweep nonce progression, reconciliation integrity, quarantine isolation, and signing-key boundaries.</p>' +
           '</div>' +
-          '<div>' + badge('READ-ONLY — NO SIGNING OR MUTATION CONTROLS', 'badge-teal') + '</div>' +
+          statusTag('Read-Only · No Signing Controls', 'tag-teal') +
         '</div>' +
-        renderDataSourceBanners(data) +
-        '<div class="kpi-grid">' +
-          '<div class="card">' +
-            '<p class="kpi-label">Vault Operational Status</p>' +
-            '<p class="kpi-value">' + badge(vh.operationalStatus) + '</p>' +
-            '<p class="kpi-sub">On-chain paused: ' + esc(vh.pausedOnChain === null ? 'Unknown' : String(vh.pausedOnChain)) + ' &middot; Halt reason: ' + esc(vh.haltReason ?? 'None') + '</p>' +
+        renderProvenanceStrip(data) +
+        '<div class="posture-grid">' +
+          '<div class="posture-card">' +
+            '<div class="posture-top"><span class="kpi-label">Vault Operational Status</span>' + statusTag(humanLabel(vh.operationalStatus), tagToneForStatus(vh.operationalStatus)) + '</div>' +
+            '<p class="posture-metric">Paused: ' + esc(vh.pausedOnChain === null ? 'Unknown' : String(vh.pausedOnChain)) + '</p>' +
+            '<p class="kpi-sub kpi-sub-muted">Halt reason: ' + esc(vh.haltReason ?? 'None') + '</p>' +
           '</div>' +
-          '<div class="card">' +
-            '<p class="kpi-label">Reconciliation Status</p>' +
-            '<p class="kpi-value">' + badge(rec.status) + '</p>' +
-            '<p class="kpi-sub">Delta: ' + (rec.deltaStroops !== null ? esc(rec.deltaStroops) + ' stroops' : 'Unavailable') + ' &middot; ' + esc(rec.note) + '</p>' +
+          '<div class="posture-card">' +
+            '<div class="posture-top"><span class="kpi-label">Reconciliation Integrity</span>' + statusTag(humanLabel(rec.status), tagToneForStatus(rec.status)) + '</div>' +
+            '<p class="posture-metric">&Delta; ' + (rec.deltaStroops !== null ? esc(formatInt(rec.deltaStroops)) + ' stroops' : 'Unavailable') + '</p>' +
+            '<p class="kpi-sub kpi-sub-muted">' + esc(rec.note) + '</p>' +
           '</div>' +
-          '<div class="card">' +
-            '<p class="kpi-label">Keeper On-Chain Authority</p>' +
-            '<p class="kpi-value">' + badge('ZERO SIGNING KEYS', 'badge-blue') + '</p>' +
-            '<p class="kpi-sub">Keeper halts PostgreSQL processing only. On-chain pause(), unpause(), rescue_token(), and TTL bumps remain separate out-of-band governance actions.</p>' +
+          '<div class="posture-card">' +
+            '<div class="posture-top"><span class="kpi-label">Keeper On-Chain Authority</span>' + statusTag('Zero Signing Keys', 'tag-mint') + '</div>' +
+            '<p class="posture-metric">Off-Chain Halts Only</p>' +
+            '<p class="kpi-sub kpi-sub-muted">Keeper halts PostgreSQL processing only. On-chain pause(), unpause(), rescue_token(), and TTL bumps remain separate out-of-band governance actions.</p>' +
           '</div>' +
         '</div>' +
-        '<div class="card section-gap">' +
-          '<div class="card-header"><h2 class="card-title">Settlement Batches &amp; Sweep Nonce Progression</h2><span style="font-size:12.5px;color:var(--text-secondary);">Click any batch to inspect deposit membership and attempt history</span></div>' +
-          '<div class="table-wrap"><table><thead><tr><th>Batch ID</th><th>Nonce</th><th>Amount</th><th>State</th><th>Confirmed Ledger</th><th>Treasury Transfer Tx</th><th>Type</th></tr></thead><tbody>' + batchRows + '</tbody></table></div>' +
-        '</div>' +
-        '<div class="card section-gap">' +
-          '<div class="card-header"><h2 class="card-title">Quarantined Deposits</h2>' + badge('EXCLUDED FROM AUTOMATED SWEEPS', 'badge-amber') + '</div>' +
-          '<p style="margin:0 0 12px 0;font-size:13px;color:var(--text-secondary);">Bare transfers sent directly to the vault C-address (without a CAP-84 muxed ID) or to unknown/disabled IDs are quarantined fail-closed by the Indexer so unattributed funds are never swept into treasury batches.</p>' +
-          '<div class="table-wrap"><table><thead><tr><th>Deposit ID</th><th>Amount</th><th>Classification</th><th>Status</th><th>Ledger</th><th>Tx Hash</th></tr></thead><tbody>' + quarantineRows + '</tbody></table></div>' +
-        '</div>' +
-        '<div class="card section-gap">' +
-          '<div class="card-header"><h2 class="card-title">Security Boundaries &amp; Key Isolation</h2></div>' +
-          '<div class="table-wrap"><table><thead><tr><th>Component</th><th>Role</th><th>Signing Authority</th><th>Boundary Guarantee</th></tr></thead><tbody>' + boundaryRows + '</tbody></table></div>' +
-        '</div>' +
-        '<div class="card section-gap">' +
-          '<div class="card-header"><h2 class="card-title">Verified Testnet Contract Deployments (Pinned WFlowVault v1 Wasm)</h2></div>' +
-          '<div class="table-wrap"><table><thead><tr><th>Deployment</th><th>Contract ID (Stellar Expert)</th><th>Notes</th></tr></thead><tbody>' + histRows + '</tbody></table></div>' +
-        '</div>' +
-        '<div class="card">' +
-          '<div class="card-header"><h2 class="card-title">Status &amp; Terminology Guide</h2></div>' +
+        '<section class="card card-flush section-gap">' +
+          '<div class="card-header">' +
+            '<div class="card-title-group">' +
+              '<h2 class="card-title">Settlement Batches &amp; Sweep Nonce Progression</h2>' +
+              '<p class="card-caption">Click any batch to inspect included deposits and RPC attempt history</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="table-wrap"><table><thead><tr>' +
+            '<th>Batch ID</th><th>Nonce</th><th>State</th><th>Type</th><th class="align-right">Amount</th><th class="align-right">Confirmed Ledger</th><th>Treasury Tx</th><th></th>' +
+          '</tr></thead><tbody>' + batchRows + '</tbody></table></div>' +
+        '</section>' +
+        '<section class="card card-flush section-gap">' +
+          '<div class="card-header">' +
+            '<div class="card-title-group">' +
+              '<h2 class="card-title">Quarantined Deposits</h2>' +
+              '<p class="card-caption">Unattributed funds isolated out of treasury settlement batches</p>' +
+            '</div>' +
+            statusTag('Excluded from Automated Sweeps', 'tag-gold') +
+          '</div>' +
+          '<p class="card-prose">Bare transfers sent directly to the vault C-address (without a CAP-84 muxed ID) or to unknown/disabled IDs are quarantined fail-closed by the Indexer so unattributed funds are never swept into treasury batches.</p>' +
+          '<div class="table-wrap"><table><thead><tr>' +
+            '<th>Deposit ID</th><th>Classification</th><th>Status</th><th class="align-right">Amount</th><th class="align-right">Ledger</th><th>Tx Hash</th><th></th>' +
+          '</tr></thead><tbody>' + quarantineRows + '</tbody></table></div>' +
+        '</section>' +
+        '<section class="card card-flush section-gap">' +
+          '<div class="card-header">' +
+            '<div class="card-title-group">' +
+              '<h2 class="card-title">Security Boundaries &amp; Key Isolation</h2>' +
+              '<p class="card-caption">Strict privilege separation enforced across all W-Flow services</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="table-wrap"><table><thead><tr>' +
+            '<th>Component</th><th>Role</th><th>Signing Authority</th><th>Boundary Guarantee</th>' +
+          '</tr></thead><tbody>' + boundaryRows + '</tbody></table></div>' +
+        '</section>' +
+        '<section class="card card-flush section-gap">' +
+          '<div class="card-header">' +
+            '<div class="card-title-group">' +
+              '<h2 class="card-title">Verified Testnet Contract Deployments</h2>' +
+              '<p class="card-caption">Immutable WFlowVault v1 deployments matching pinned Wasm SHA-256</p>' +
+            '</div>' +
+          '</div>' +
+          '<div class="table-wrap"><table><thead><tr>' +
+            '<th>Deployment</th><th>Contract ID (Stellar Expert)</th><th>Notes</th>' +
+          '</tr></thead><tbody>' + histRows + '</tbody></table></div>' +
+        '</section>' +
+        '<section class="card">' +
+          '<div class="card-header">' +
+            '<div class="card-title-group">' +
+              '<h2 class="card-title">Status &amp; Terminology Reference</h2>' +
+              '<p class="card-caption">Exact definitions of operational states used across W-Flow</p>' +
+            '</div>' +
+          '</div>' +
           '<div class="glossary-grid">' +
             '<div class="glossary-item"><h4>ATTRIBUTED / SWEPT</h4><p>A CAP-84 deposit matched to an active W-address muxed ID and swept to the allowlisted treasury by the Sweeper-only Settler.</p></div>' +
             '<div class="glossary-item"><h4>QUARANTINED</h4><p>A bare or unattributed deposit isolated by the Indexer. Quarantined funds remain in the vault and are never auto-swept.</p></div>' +
             '<div class="glossary-item"><h4>CONFIRMED (Batch)</h4><p>A settlement sweep transaction finalized on Stellar Testnet and matched to its on-chain <code>wflow_sweep</code> event and nonce.</p></div>' +
-            '<div class="glossary-item"><h4>MATCH (Delta 0)</h4><p>Keeper reconciliation confirmed on-chain vault balance equals expected indexed deposits minus swept and rescued totals.</p></div>' +
+            '<div class="glossary-item"><h4>MATCH (&Delta; 0)</h4><p>Keeper reconciliation confirmed on-chain vault balance equals expected indexed deposits minus swept and rescued totals.</p></div>' +
             '<div class="glossary-item"><h4>HALTED (Off-Chain)</h4><p>PostgreSQL operational halt triggered by Keeper on drift, Wasm mismatch, or out-of-band rescue. Distinct from on-chain <code>pause()</code>.</p></div>' +
-            '<div class="glossary-item"><h4>UNAVAILABLE</h4><p>Live RPC, Horizon, or Control-Plane could not be reached. W-Flow fails closed and never displays PASS when verification is unavailable.</p></div>' +
+            '<div class="glossary-item"><h4>UNAVAILABLE</h4><p>Live RPC, Horizon, or Control-Plane could not be reached. W-Flow fails closed and never displays VERIFIED when data is unavailable.</p></div>' +
           '</div>' +
-        '</div>';
+        '</section>';
 
       bindRowClicks();
     } catch (err) {
-      root.innerHTML = '<div class="banner banner-error"><div><p class="banner-title">Failed to Load Settlement &amp; Security</p><p class="banner-text">' + esc(err.message) + '</p></div></div>';
+      root.innerHTML = '<div class="alert-strip alert-strip-danger"><div class="alert-strip-body"><p class="alert-strip-title">Failed to Load Settlement &amp; Security</p><p class="alert-strip-text">' + esc(err.message) + '</p></div></div>';
     }
   }
 
@@ -1181,21 +2368,25 @@ export const OPS_CONSOLE_JS = `(function () {
     return renderOverview();
   }
 
-  if (refreshBtn) {
-    refreshBtn.addEventListener('click', function () {
+  refreshBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
       void loadCurrentRoute();
     });
-  }
+  });
 
   void loadCurrentRoute();
 })();
 `;
 
 export function renderOpsConsoleHtml(activeRoute: ConsoleRoute, mode: OpsConsoleMode): string {
-  const modeBadge =
-    mode === 'proof'
-      ? '<span class="badge badge-blue">TESTNET PROOF MODE</span>'
-      : '<span class="badge badge-teal">LIVE READ-ONLY BFF</span>';
+  const modeLabel = mode === 'proof' ? 'TESTNET PROOF MODE' : 'LIVE READ-ONLY BFF';
+  const modeTone = mode === 'proof' ? 'tag-teal' : 'tag-mint';
+  const routeTitle =
+    activeRoute === '/deposits'
+      ? 'Deposit Explorer'
+      : activeRoute === '/security'
+        ? 'Settlement & Security'
+        : 'Overview';
 
   const navClass = (r: ConsoleRoute): string => (r === activeRoute ? 'nav-link active' : 'nav-link');
 
@@ -1204,36 +2395,94 @@ export function renderOpsConsoleHtml(activeRoute: ConsoleRoute, mode: OpsConsole
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>W-Flow Operations Console — Stellar Smart-Account Deposit Infrastructure</title>
+  <title>W-Flow Operations Console — ${routeTitle}</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 <body data-route="${activeRoute}" data-mode="${mode}">
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand">
-        <img class="brand-mark" src="/assets/logo-symbol.svg" alt="W-Flow logo" width="36" height="36" />
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="sidebar-brand-row">
+          <a class="brand-link" href="/" aria-label="W-Flow Operations Console home">
+            <img class="brand-lockup-img" src="/assets/logo-horizontal.svg" alt="W-Flow — Deposit Infrastructure" width="186" height="45" />
+            <span class="brand-mobile">
+              <img class="brand-mark" src="/assets/logo-symbol.svg" alt="W-Flow logo" width="30" height="30" />
+              <span>
+                <span class="brand-mobile-title">W-Flow Operations Console</span>
+                <span class="brand-mobile-sub">Stellar CAP-84 Custody</span>
+              </span>
+            </span>
+          </a>
+          <div class="mobile-bar-actions">
+            <span class="status-tag ${modeTone}"><span class="status-dot" aria-hidden="true"></span>${mode === 'proof' ? 'PROOF' : 'LIVE'}</span>
+            <button type="button" class="btn" data-refresh-btn="1">Refresh</button>
+          </div>
+        </div>
+
         <div>
-          <p class="brand-title">W-Flow Operations Console</p>
-          <p class="brand-subtitle">Deposit infrastructure for Stellar smart accounts</p>
+          <p class="nav-section-label">Operations</p>
+          <nav class="nav-links" aria-label="Primary navigation">
+            <a class="${navClass('/')}" href="/">
+              <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1" /><rect x="9" y="2" width="5" height="5" rx="1" /><rect x="2" y="9" width="5" height="5" rx="1" /><rect x="9" y="9" width="5" height="5" rx="1" /></svg>
+              <span>Overview</span>
+            </a>
+            <a class="${navClass('/deposits')}" href="/deposits">
+              <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h7" stroke-linecap="round" /></svg>
+              <span>Deposit Explorer</span>
+            </a>
+            <a class="${navClass('/security')}" href="/security">
+              <svg class="nav-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 1.8L13.2 4v3.8c0 3.1-2.2 5.4-5.2 6.4-3-1-5.2-3.3-5.2-6.4V4L8 1.8z" stroke-linejoin="round" /><path d="M5.8 8.1l1.5 1.5 3-3.1" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              <span>Settlement &amp; Security</span>
+            </a>
+          </nav>
         </div>
       </div>
-      <nav class="nav-links" aria-label="Primary navigation">
-        <a class="${navClass('/')}" href="/">Overview</a>
-        <a class="${navClass('/deposits')}" href="/deposits">Deposit Explorer</a>
-        <a class="${navClass('/security')}" href="/security">Settlement &amp; Security</a>
-      </nav>
-      <div class="topbar-meta">
-        ${modeBadge}
-        <span class="badge badge-neutral">READ-ONLY</span>
-        <button type="button" class="btn" id="refresh-btn">Refresh</button>
-      </div>
-    </div>
-  </header>
 
-  <main class="container" id="app-root">
-    <div class="empty-state">Initializing W-Flow Operations Console...</div>
-  </main>
+      <div class="rail-footer">
+        <div class="rail-meta-row">
+          <span class="rail-meta-key">Network</span>
+          <span class="rail-meta-val">Stellar Testnet</span>
+        </div>
+        <div class="rail-meta-row">
+          <span class="rail-meta-key">Access</span>
+          <span class="rail-meta-val">READ-ONLY</span>
+        </div>
+        <div class="rail-meta-row">
+          <span class="rail-meta-key">Mode</span>
+          <span class="rail-meta-val">${mode === 'proof' ? 'Sanitized Proof' : 'Control-Plane BFF'}</span>
+        </div>
+        <p class="rail-disclaimer">W-Flow Operations Console — Testnet demonstration only. Zero signing keys. Not independently audited and not Mainnet-ready.</p>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="context-bar">
+        <div class="context-bar-left">
+          <span class="context-crumb">W-Flow Operations Console</span>
+          <span class="context-sep" aria-hidden="true">/</span>
+          <span class="context-route-name">${routeTitle}</span>
+        </div>
+        <div class="context-bar-right">
+          <span class="status-tag ${modeTone}"><span class="status-dot" aria-hidden="true"></span>${modeLabel}</span>
+          <span class="status-tag tag-neutral">READ-ONLY</span>
+          <button type="button" class="btn" id="refresh-btn" data-refresh-btn="1">
+            <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.3-3.6" stroke-linecap="round" /><path d="M13.5 2.5v2.6h-2.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+            <span>Refresh</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="container" id="app-root">
+        <div class="empty-state">Initializing W-Flow Operations Console...</div>
+      </main>
+
+      <footer class="footer">
+        <span>W-Flow — Deposit infrastructure for Stellar smart accounts (Apache-2.0). Stellar provides native CAP-84; W-Flow adds custody, indexing, quarantine, settlement, reconciliation, and monitoring.</span>
+        <span>Testnet demonstration only &middot; Not independently audited &middot; Not Mainnet-ready</span>
+      </footer>
+    </div>
+  </div>
 
   <div class="drawer-backdrop" id="drawer-backdrop" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
     <aside class="drawer">
@@ -1244,11 +2493,6 @@ export function renderOpsConsoleHtml(activeRoute: ConsoleRoute, mode: OpsConsole
       <div id="drawer-body"></div>
     </aside>
   </div>
-
-  <footer class="footer">
-    <span>W-Flow — Deposit infrastructure for Stellar smart accounts (Apache-2.0). Stellar provides native CAP-84; W-Flow adds custody, indexing, quarantine, settlement, reconciliation, and monitoring.</span>
-    <span>Testnet demonstration only &middot; Not independently audited &middot; Not Mainnet-ready</span>
-  </footer>
 
   <script src="/assets/app.js" defer></script>
 </body>

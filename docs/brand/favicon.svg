@@ -1,7 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="W-Flow favicon">
-  <rect x="1" y="1" width="30" height="30" rx="7" fill="#101B2D" stroke="#223756" stroke-width="1.5" />
-  <path d="M6.5 9 L11 23 L16 13 L21 23 L25.5 9" fill="none" stroke="#16C7B0" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
-  <circle cx="16" cy="13" r="2.1" fill="#E7B65C" />
-  <circle cx="6.5" cy="9" r="1.7" fill="#65D9B2" />
-  <circle cx="25.5" cy="9" r="1.7" fill="#16C7B0" />
+  <rect x="1" y="1" width="30" height="30" rx="7" fill="#101B2D" stroke="#223756" stroke-width="1.25" />
+  <path d="M7 10 L11.2 22.5 L16 12.8 L20.8 22.5 L25 10" fill="none" stroke="#16C7B0" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="7" cy="10" r="2.4" fill="#101B2D" />
+  <circle cx="7" cy="10" r="1.5" fill="#65D9B2" />
+  <circle cx="16" cy="12.8" r="2.7" fill="#101B2D" />
+  <circle cx="16" cy="12.8" r="1.75" fill="#E7B65C" />
+  <circle cx="25" cy="10" r="2.4" fill="#101B2D" />
+  <circle cx="25" cy="10" r="1.5" fill="#16C7B0" />
 </svg>

@@ -1,5 +1,9 @@
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
-import { WFLOW_FAVICON_SVG, WFLOW_SYMBOL_SVG } from './brand.js';
+import {
+  WFLOW_FAVICON_SVG,
+  WFLOW_HORIZONTAL_LOGO_SVG,
+  WFLOW_SYMBOL_SVG,
+} from './brand.js';
 import { type OpsConsoleConfig } from './config.js';
 import {
   OPS_CONSOLE_CSS,
@@ -170,6 +174,11 @@ export function createOpsConsoleRequestHandler(
 
       if (pathname === '/assets/logo-symbol.svg') {
         sendAsset(res, 200, 'image/svg+xml; charset=utf-8', WFLOW_SYMBOL_SVG, headOnly);
+        return;
+      }
+
+      if (pathname === '/assets/logo-horizontal.svg') {
+        sendAsset(res, 200, 'image/svg+xml; charset=utf-8', WFLOW_HORIZONTAL_LOGO_SVG, headOnly);
         return;
       }
 

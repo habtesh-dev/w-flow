@@ -13,12 +13,12 @@ The mark is deliberately geometric and institutional, completely independent of 
 
 ## 2. Logo Assets (`docs/brand/`)
 
-| Variant | File | Usage |
-|---|---|---|
-| Primary Horizontal Lockup | `docs/brand/wflow-logo-horizontal.svg` | Documentation headers, presentations, wide navigation bars |
-| Standalone Symbol | `docs/brand/wflow-symbol.svg` | App headers, sidebars, square avatars, compact badges |
-| Monochrome Variant | `docs/brand/wflow-symbol-mono.svg` | Single-color print, watermark, or high-contrast contexts (`currentColor`) |
-| Favicon | `docs/brand/favicon.svg` | Browser tabs and bookmarks (`32x32` simplified stroke weights) |
+| Variant | File | Console Asset Route | Usage |
+|---|---|---|---|
+| Primary Horizontal Lockup | `docs/brand/wflow-logo-horizontal.svg` | `/assets/logo-horizontal.svg` | Sidebar headers, documentation, presentations |
+| Standalone Symbol | `docs/brand/wflow-symbol.svg` | `/assets/logo-symbol.svg` | Compact mobile headers, square avatars, badges |
+| Monochrome Variant | `docs/brand/wflow-symbol-mono.svg` | — | Single-color print, watermark, or high-contrast contexts (`currentColor`) |
+| Favicon | `docs/brand/favicon.svg` | `/favicon.svg` | Browser tabs and bookmarks (`32x32` optically balanced stroke weights) |
 
 ## 3. Color Palette
 

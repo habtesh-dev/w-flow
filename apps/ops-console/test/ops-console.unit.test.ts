@@ -376,12 +376,13 @@ test('UI routes, static assets, responsive CSS, read-only boundaries, and histor
       const html = await res.text();
       assert.match(html, new RegExp(`data-route="${route}"`));
       assert.doesNotMatch(html, /<script>(?!$)/i);
+      assert.doesNotMatch(html, /\sstyle="/i);
       assert.match(html, /W-Flow Operations Console/);
       assert.match(html, /READ-ONLY/);
     }
 
     // 2. Brand SVG assets and CSS (palette + tablet/mobile responsive breakpoints)
-    for (const svgRoute of ['/favicon.svg', '/assets/logo-symbol.svg']) {
+    for (const svgRoute of ['/favicon.svg', '/assets/logo-symbol.svg', '/assets/logo-horizontal.svg']) {
       const svgRes = await fetch(`${baseUrl}${svgRoute}`);
       assert.equal(svgRes.status, 200);
       assert.match(svgRes.headers.get('content-type') ?? '', /image\/svg\+xml/);
@@ -397,18 +398,24 @@ test('UI routes, static assets, responsive CSS, read-only boundaries, and histor
     const css = await cssRes.text();
     assert.match(css, /#101B2D/i);
     assert.match(css, /#16C7B0/i);
+    assert.match(css, /#65D9B2/i);
+    assert.match(css, /#E7B65C/i);
+    assert.match(css, /#F1F5F9/i);
     assert.match(css, /@media \(max-width: 1024px\)/);
     assert.match(css, /@media \(max-width: 640px\)/);
 
-    // 3. Client JS is strictly read-only, contains zero signing/mutation/secret patterns
+    // 3. Client JS is strictly read-only, CSP-clean (zero inline style attributes), and contains zero signing/mutation/secret patterns
     const jsRes = await fetch(`${baseUrl}/assets/app.js`);
     assert.equal(jsRes.status, 200);
     assert.match(jsRes.headers.get('content-type') ?? '', /application\/javascript/);
     const js = await jsRes.text();
     assert.doesNotMatch(js, /\b(POST|PUT|PATCH|DELETE)\b/);
     assert.doesNotMatch(js, /signTransaction|sendTransaction|SWEEPER_SECRET_KEY|wflow_k_/);
+    assert.doesNotMatch(js, /\bstyle="/i);
+    assert.doesNotMatch(js, /\x08/);
     assert.match(js, /Keeper halts PostgreSQL processing only/);
     assert.match(js, /UNAVAILABLE/);
+    assert.match(js, /alloc-bar-svg/);
 
     // 4. All 6 verified historical Testnet tx hashes are present across proof API endpoints
     const secRes = await fetch(`${baseUrl}/api/security`);
@@ -476,6 +483,7 @@ test('Vercel adapter forces Sanitized Proof Mode, ignores live credentials, serv
       '/security',
       '/favicon.svg',
       '/assets/logo-symbol.svg',
+      '/assets/logo-horizontal.svg',
       '/assets/styles.css',
       '/assets/app.js',
       '/healthz',
