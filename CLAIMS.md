@@ -2,6 +2,7 @@
 
 - **Project:** W-Flow — Deposit infrastructure for Stellar smart accounts
 - **Repository:** https://github.com/habtesh-dev/w-flow
+- **Public Read-Only Operations Console:** https://w-flow-azure.vercel.app
 - **Overview & Setup:** [README.md](README.md)
 - **Judge's Guide:** [JUDGES.md](JUDGES.md)
 - **Network evidence:** Stellar Testnet
@@ -38,6 +39,7 @@ A successful transaction alone does not prove the complete application workflow.
 | Keeper monitors operational health without holding signing authority. | `apps/keeper/` | Keeper integration test suite; documented security boundary | Keeper is read-only on-chain. It does not sign or submit on-chain transactions. |
 | Control Plane exposes tenant-isolated REST operations. | `apps/control-plane/`, API and tenant-related database packages | API unit and integration test suites | Rate and in-flight limits are process-local; multi-replica deployments need a shared store or upstream gateway. |
 | W-Flow uses a pinned `WFlowVault` v1 Wasm artifact. | Pinned contract Wasm artifact and deployment records (`contracts/wflow-vault/wasm-manifest.json`) | SHA-256: `528dde1e1b23bccd54a346599d19379a3f200b22325d4796e5e986da7ef63003` | Matching Wasm hashes do not mean the three contract IDs are the same deployment. |
+| W-Flow provides a public, read-only Operations Console for inspecting Testnet evidence and live on-chain verification. | `apps/ops-console/`, `api/index.ts`, Vercel Production (`https://w-flow-azure.vercel.app`) | `5` Operations Console unit tests; live unauthenticated checks returning `mode: "proof"`, `readOnly: true`, `liveVerify: "VERIFIED"`, `6/6` Horizon txs, `405` on mutations | Public deployment runs strictly in Testnet Proof Mode (historical E2E evidence + live read-only RPC/Horizon checks). Live Control-Plane BFF connectivity is not enabled publicly and it is not a production custody dashboard. |
 
 ---
 
@@ -113,20 +115,34 @@ These are separate contract deployments. They use the same pinned `WFlowVault` v
 
 ## 5. Automated Test Evidence
 
-The project has reported the following core automated verification results:
+W-Flow tracks its test suites distinctly without inflating or double-counting totals:
 
-| Test Area | Reported Result |
-|---|---|
-| JavaScript / TypeScript unit suites | 108 passed |
-| PostgreSQL integration suites | 48 passed |
-| Rust tests | 10 passed |
-| **Total reported core tests** | **166 passed** |
+### Authoritative Offline Unit Suites (`npm test` — 8 Non-Overlapping Suites)
 
-Additional reported verification includes TypeScript typechecking (`npm run typecheck`), Rust formatting, Clippy, and `5` mocked offline unit tests for the read-only Testnet verifier (`npm run test:verify:unit`). Separately from the `166` core repository tests, the operator-controlled `apps/demo-sandbox/` package carries `40` automated tests (`16` offline unit + `24` PostgreSQL integration) covering its restricted signer, durable execution intents, advisory locking, crash recovery, and settlement reconciliation guards.
+| Suite | Command | Verified Result | Network / DB Required |
+|---|---|---|---|
+| CAP-84 PoC codecs & ingestion | `npm run test:poc` | 6 passed, 0 failed | Offline |
+| Core domain, state machines, accounting | `npm run test:core` | 36 passed, 0 failed | Offline |
+| DB migration & helper unit checks | `npm run test:db:unit` | 9 passed, 0 failed | Offline |
+| Indexer config, retry & boundary checks | `npm run test:indexer:unit` | 15 passed, 0 failed | Offline |
+| Settler XDR signer, lock & policy checks | `npm run test:settler:unit` | 17 passed, 0 failed | Offline |
+| Keeper consensus, lock & boundary checks | `npm run test:keeper:unit` | 3 passed, 0 failed | Offline |
+| Control-Plane auth, proxy, rate-limit & OpenAPI checks | `npm run test:api:unit` | 22 passed, 0 failed | Offline |
+| Read-only Testnet verifier mocked unit tests | `npm run test:verify:unit` | 5 passed, 0 failed | Offline |
+| **Subtotal (`npm test`)** | **`npm test`** | **113 passed, 0 failed** | **Offline** |
 
-The 166-test figure is based on the reported core test run breakdown and is tracked separately from the 40 sandbox tests. Neither figure should be presented as an independent third-party audit or as proof that every possible runtime condition has been tested.
+### Separate Additional Test Groups (Tracked Distinctly — Never Merged Into `npm test`)
 
-For reproducibility, use the actual repository scripts and test commands documented in [README.md](README.md). The README contains the Testnet demo instructions.
+| Test Group | Command | Reported / Verified Scope | Relationship to Other Suites |
+|---|---|---|---|
+| Operations Console unit & Vercel adapter suite | `npx tsx --test apps/ops-console/test/ops-console.unit.test.ts` | 5 passed, 0 failed (verified offline) | Distinct from the `113` tests in `npm test` |
+| PostgreSQL `16.16` integration suites | `npm run test:{db,indexer,settler,keeper,api}:integration` | 48 historical core integration tests + 2 Phase 5 `/v1/summary` tests in `test:api:integration` (requires local Docker PostgreSQL) | No overlap with offline unit suites |
+| Rust Soroban contract tests | `cargo test --manifest-path contracts/wflow-vault/Cargo.toml` | 10 passed (requires Rust toolchain) | No overlap with JS/TS suites |
+| Optional `apps/demo-sandbox/` tests | `npx tsx --test apps/demo-sandbox/test/*.test.ts` | 40 tests (16 offline unit + 24 PostgreSQL integration) | Separate operator-controlled sandbox package |
+
+*Reconciliation note:* The earlier `166` core total cited in pre-console audits equaled `108` core JS/TS unit tests (the 7 core suites prior to adding `5` `test:verify:unit` tests to `npm test`) + `48` historical PostgreSQL integration tests + `10` Rust tests. None of these test figures should be presented as an independent third-party audit or as proof that every possible runtime condition has been tested.
+
+For reproducibility, use the exact commands documented in [README.md](README.md).
 
 ---
 
@@ -141,6 +157,7 @@ W-Flow separates on-chain authority from off-chain operational services.
 | Keeper | Monitors operational state and reconciliation | No signing keys; read-only on-chain |
 | Settler | Executes authorized settlement operations | Uses the authorized Sweeper signer |
 | Control Plane | Tenant-isolated REST API and operational controls | No on-chain signing keys |
+| Operations Console (`apps/ops-console`) | Public read-only BFF & UI (`https://w-flow-azure.vercel.app`) | None (`GET`/`HEAD` only; zero signing keys, DB URLs, or API secrets in browser; Vercel adapter enforces Proof Mode) |
 | PostgreSQL | Persistent operational and audit state | No on-chain signing authority |
 
 **Important distinction:** Keeper operational halts and resume records control off-chain processing and PostgreSQL audit state. They do not invoke Soroban `pause()`, `unpause()`, rescue, or TTL-extension operations. On-chain actions remain separate.
@@ -157,7 +174,7 @@ The following limitations remain relevant:
 - **No external KMS/HSM signer integration.** An external KMS/HSM-backed signing integration and third-party security review are required before Mainnet deployment.
 - **Testnet demonstration only.** The cited transactions are Stellar Testnet records, not production transactions.
 - **No verified external customer adoption or pilot.** Customer demand and product-market fit remain unvalidated.
-- **No hosted public dashboard.** The current interface is based on backend services, REST APIs, and CLI workflows. The optional `apps/demo-sandbox/` package is an operator-controlled Testnet sandbox requiring separately provisioned sandbox keys and vault configuration; it is not a self-service judge application and is not publicly hosted.
+- **Public Operations Console scope (`apps/ops-console`) & non-public sandbox (`apps/demo-sandbox`).** The public dashboard at https://w-flow-azure.vercel.app runs strictly in read-only **Sanitized Testnet Proof Mode** (historical Testnet E2E evidence + live read-only Soroban RPC/Horizon verification). It is **not** connected to a live Control Plane, is **not** a live production custody dashboard, and exposes no write, sweep, pause, rescue, or resume controls. Separately, `apps/demo-sandbox/` is an operator-controlled Testnet sandbox requiring separately provisioned sandbox keys and vault configuration; it is not a self-service judge application and is not publicly hosted.
 - **Multi-replica rate limiting.** Control Plane rate and in-flight limiters are process-local. Multi-replica hosting requires a shared store or upstream gateway.
 - **Deferred integrations.** A client TypeScript SDK, webhook delivery, hosted billing and tenant-onboarding UI, and external KMS/HSM integration are not claimed as completed features.
 - **Wallet compatibility.** Memo-less CAP-84 flows depend on compatible wallets and payment interfaces. W-Flow does not make every Stellar wallet CAP-84-compatible.
@@ -182,11 +199,12 @@ W-Flow does not claim to:
 
 Judges can verify the project through:
 
-1. The public GitHub repository and [README.md](README.md).
-2. The primary `WFlowVault` Testnet contract (`CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY`).
-3. The six transaction links listed above (and the read-only `npm run verify:testnet` verifier).
-4. The documented live Testnet demo workflow (`npm run demo:testnet`).
-5. The repository's automated test commands and test suites.
-6. The explicit security boundaries and limitations in this document.
+1. The public read-only Operations Console at https://w-flow-azure.vercel.app (Testnet Proof Mode + live read-only on-chain verification).
+2. The public GitHub repository and [README.md](README.md).
+3. The primary `WFlowVault` Testnet contract (`CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY`).
+4. The six transaction links listed above (and the read-only `npm run verify:testnet` verifier).
+5. The documented live Testnet demo workflow (`npm run demo:testnet`).
+6. The repository's automated test commands and test suites (`npm test` + Operations Console unit suite).
+7. The explicit security boundaries and limitations in this document.
 
 **W-Flow's central claim:** It provides operational deposit infrastructure around Stellar smart accounts, connecting CAP-84 deposit attribution with indexing, quarantine, controlled settlement, recovery, reconciliation, and monitoring.

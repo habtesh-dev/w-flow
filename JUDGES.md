@@ -3,6 +3,7 @@
 **Deposit infrastructure for Stellar smart accounts.**
 
 - **Repository:** https://github.com/habtesh-dev/w-flow
+- **Public Read-Only Operations Console (Testnet Proof Mode):** https://w-flow-azure.vercel.app
 - **Overview & Setup:** [README.md](README.md)
 - **Claims & Evidence Matrix:** [CLAIMS.md](CLAIMS.md)
 - **License:** [Apache License 2.0](LICENSE)
@@ -20,6 +21,7 @@ W-Flow is open-source deposit infrastructure built around Stellar Protocol 30 an
 - Recovery and reconciliation.
 - Read-only operational monitoring.
 - A tenant-isolated REST Control Plane.
+- A public, strictly read-only Operations Console (`https://w-flow-azure.vercel.app`) running in Sanitized Testnet Proof Mode with live read-only Testnet RPC/Horizon verification.
 
 W-Flow builds operational infrastructure around Stellar's CAP-84 capability. It does not claim to have invented CAP-84 or `W`-addresses.
 
@@ -70,22 +72,31 @@ These are Testnet demonstration results, not production customer activity.
 
 ## 4. How to Evaluate W-Flow
 
-Start with [README.md](README.md) and its architecture diagram, then inspect:
+Start with the **Public Read-Only Operations Console** at https://w-flow-azure.vercel.app (zero installation required) and [README.md](README.md):
+
+- **Public Operations Console (`https://w-flow-azure.vercel.app`):**
+  - Strictly **read-only** (`GET`/`HEAD` only; `POST`/`PUT`/`PATCH`/`DELETE` return `HTTP 405`), running in **Sanitized Testnet Proof Mode** (`mode: "proof"`, `readOnly: true`, zero signing keys, zero database credentials, zero Control-Plane API keys).
+  - Separates **(A) Historical Testnet E2E Evidence** (`HISTORICAL_TESTNET_EVIDENCE` — the 6-transaction December 21, 2026 clean-clone run, never presented as live production volume), **(B) Live Read-Only On-Chain Verification** (`liveChainVerification: VERIFIED`, checking the live contract, pinned Wasm SHA-256, and `6/6` transactions via Testnet Soroban RPC and Horizon), and **(C) Optional Live Control-Plane Connectivity** (not enabled or configured on the public deployment).
+  - Covers three screens: **Overview** (`/`), **Deposit Explorer** (`/deposits`), and **Settlement & Security** (`/security`).
+
+Then inspect the repository implementation:
 
 - `contracts/` — Soroban contract implementation.
 - `apps/indexer/` — deposit event indexing and attribution.
 - `apps/settler/` — controlled settlement and recovery.
 - `apps/keeper/` — read-only operational monitoring.
-- `apps/control-plane/` — tenant-isolated REST API.
+- `apps/control-plane/` — tenant-isolated REST API (including `GET /v1/summary`).
+- `apps/ops-console/` — read-only Operations Console BFF, UI, and brand assets (`api/index.ts` Vercel Proof-Mode adapter).
 - `packages/core/` — shared core logic.
 - `packages/db/` — persistent operational state.
-- `docs/` — architecture, design, audit, and engineering documentation.
+- `docs/` — architecture, design, brand (`docs/brand/`), audit, and engineering documentation.
 
 ### Verification Commands
 
-- **Read-only historical Testnet evidence verifier:** `npm run verify:testnet` (requires no keys, secrets, Rust build, or Docker, and submits no Stellar transactions). It validates the committed Wasm manifest (`contracts/wflow-vault/wasm-manifest.json`), checks via read-only Soroban RPC that primary Testnet contract `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` and its on-chain `ContractCode` Wasm entry are live and match the pinned manifest SHA-256, verifies the local compiled Wasm binary (`target/wasm32v1-none/release/wflow_vault.wasm`) if present (or explicitly reports local binary verification as `SKIPPED` on a fresh clone where `target/` is gitignored), confirms all six historical Testnet transaction hashes return `HTTP 200` and `successful: true` on Testnet Horizon, and checks the documented `25 + 15 = 40 XLM` / `5 XLM` quarantined arithmetic. It fails closed on any manifest, on-chain, Horizon, or mismatched local-binary failure, and **does not** reproduce the full live end-to-end application demo. Its mocked unit tests run via `npm run test:verify:unit`.
+- **Offline unit test suites:** `npm test` runs all `8` offline unit suites (`113` tests total: `test:poc` 6, `test:core` 36, `test:db:unit` 9, `test:indexer:unit` 15, `test:settler:unit` 17, `test:keeper:unit` 3, `test:api:unit` 22, `test:verify:unit` 5). Separately, `npx tsx --test apps/ops-console/test/ops-console.unit.test.ts` runs `5` Operations Console unit tests (kept distinct from the `113`-test core offline suite total).
+- **Read-only historical Testnet evidence verifier:** `npm run verify:testnet` (requires no keys, secrets, Rust build, or Docker, and submits no Stellar transactions). It validates the committed Wasm manifest (`contracts/wflow-vault/wasm-manifest.json`), checks via read-only Soroban RPC that primary Testnet contract `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` and its on-chain `ContractCode` Wasm entry are live and match the pinned manifest SHA-256, verifies the local compiled Wasm binary (`target/wasm32v1-none/release/wflow_vault.wasm`) if present (reporting `9/10 PASS, 1 SKIPPED` on a fresh clone where `target/` is gitignored, and `10/10 PASS` when the local Rust Wasm artifact is built), confirms all six historical Testnet transaction hashes return `HTTP 200` and `successful: true` on Testnet Horizon, and checks the documented `25 + 15 = 40 XLM` / `5 XLM` quarantined arithmetic. It fails closed on any manifest, on-chain, Horizon, or mismatched local-binary failure, and **does not** reproduce the full live end-to-end application demo. Its mocked unit tests run via `npm run test:verify:unit`.
 - **Clean-clone disposable-account Testnet E2E demo:** `npm run demo:testnet` (see [README.md](README.md) for prerequisites and setup). Runs migrations and executes the full live Testnet deposit, quarantine, settlement, and restart-recovery workflow using disposable Friendbot accounts.
-- **Core vs. operator-controlled sandbox test groups:** The core repository reports `166` automated tests (JS/TS unit, PostgreSQL integration, and Rust contract tests). Separately, `apps/demo-sandbox/` is an **operator-controlled Testnet sandbox** requiring separately provisioned sandbox keys and vault configuration; it is not a self-service judge application and is not publicly hosted (no hosted dashboard is claimed). Its `40` automated tests (`16` offline unit + `24` PostgreSQL integration) are a separate test group from the `166` core tests.
+- **Test-count reconciliation:** The earlier `166` core baseline represented `108` core JS/TS unit tests (before adding `5` `test:verify:unit` tests to reach `113` in `npm test`), `48` PostgreSQL integration tests (subsequently expanded with `2` `GET /v1/summary` tests in `test:api:integration`), and `10` Rust contract tests. Operations Console (`5` unit tests) and the separate operator-controlled `apps/demo-sandbox/` package (`40` tests: `16` unit + `24` integration; not publicly hosted) are tracked independently and never merged into the core test totals.
 
 ---
 
@@ -95,6 +106,7 @@ Start with [README.md](README.md) and its architecture diagram, then inspect:
 - Keeper is read-only and does not directly perform on-chain signing.
 - Settler uses an authorized Sweeper signer for settlement.
 - Control Plane does not hold on-chain signing keys.
+- Operations Console (`apps/ops-console`, hosted publicly at `https://w-flow-azure.vercel.app`) is strictly `GET`/`HEAD`-only, enforces strict CSP (`default-src 'self'`), holds zero signing keys or database credentials, and forces Sanitized Testnet Proof Mode in its Vercel adapter (`api/index.ts`).
 - Off-chain operational halts are distinct from Soroban contract pause, unpause, rescue, or TTL operations.
 
 ---
