@@ -3,33 +3,53 @@ import type { OpsConsoleMode } from './config.js';
 export type ConsoleRoute = '/' | '/deposits' | '/security';
 
 export const OPS_CONSOLE_CSS = `:root {
-  --bg-canvas: #080E1A;
-  --bg-rail: #0B1322;
-  --bg-surface: #101B2D;
-  --bg-elevated: #15233A;
-  --bg-hover: #1A2C47;
-  --border-subtle: #1D2E49;
-  --border-strong: #2B4267;
-  --text-primary: #F1F5F9;
-  --text-secondary: #9BB0CB;
-  --text-muted: #7087A6;
-  --accent-teal: #16C7B0;
-  --accent-teal-soft: rgba(22, 199, 176, 0.12);
-  --accent-teal-border: rgba(22, 199, 176, 0.32);
-  --accent-mint: #65D9B2;
-  --accent-mint-soft: rgba(101, 217, 178, 0.12);
-  --accent-mint-border: rgba(101, 217, 178, 0.30);
-  --accent-gold: #E7B65C;
-  --accent-gold-soft: rgba(231, 182, 92, 0.12);
-  --accent-gold-border: rgba(231, 182, 92, 0.34);
-  --accent-danger: #E05A66;
-  --accent-danger-soft: rgba(224, 90, 102, 0.12);
-  --accent-danger-border: rgba(224, 90, 102, 0.36);
-  --neutral-soft: rgba(241, 245, 249, 0.06);
+  /* Surface & Elevation Tokens — Warm Institutional Light */
+  --bg-canvas: #F6F5F1;
+  --bg-rail: #FBFAF7;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F8F7F4;
+  --bg-hover: #F2F4F7;
+  --bg-active-nav: #EFECE5;
+  --border-subtle: #E6E3DB;
+  --border-strong: #D4D0C5;
+  --shadow-card: 0 1px 2px rgba(15, 27, 45, 0.045), 0 1px 1px rgba(15, 27, 45, 0.02);
+  --shadow-btn: 0 1px 2px rgba(15, 27, 45, 0.05);
+  --shadow-drawer: -12px 0 36px rgba(15, 27, 45, 0.14);
+
+  /* Brand & Typography Ink Tokens */
+  --ink-primary: #0F1B2D;
+  --ink-secondary: #435268;
+  --ink-muted: #64748B;
+  --accent-teal: #0D827A;
+  --accent-teal-hover: #09635D;
+  --accent-teal-soft: #ECF7F6;
+  --accent-teal-border: #B8DFDB;
+
+  /* Accessible Semantic Tokens */
+  --status-success: #0E7466;
+  --status-success-soft: #ECF8F5;
+  --status-success-border: #B5E0D5;
+  --status-warning: #8F520E;
+  --status-warning-soft: #FEF7EA;
+  --status-warning-border: #EBCFA0;
+  --status-danger: #B42318;
+  --status-danger-soft: #FEF2F2;
+  --status-danger-border: #F2C4C2;
+  --status-neutral: #475569;
+  --status-neutral-soft: #F1F3F6;
+  --status-neutral-border: #DCE1E8;
+
+  /* Allocation Chart Fills */
+  --bar-track: #EAE7DF;
+  --bar-settled: #0D827A;
+  --bar-pending: #5BA99E;
+  --bar-quarantined: #CF8D24;
+
+  /* Radii & Layout */
   --radius-xs: 4px;
   --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
   --sidebar-width: 248px;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
@@ -43,10 +63,10 @@ html, body {
   margin: 0;
   padding: 0;
   background-color: var(--bg-canvas);
-  color: var(--text-primary);
+  color: var(--ink-primary);
   font-family: var(--font-sans);
   font-size: 14px;
-  line-height: 1.5;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -58,11 +78,14 @@ a {
 }
 
 a:hover {
-  color: var(--accent-mint);
+  color: var(--accent-teal-hover);
   text-decoration: underline;
 }
 
-a:focus-visible, button:focus-visible, select:focus-visible, tr.clickable:focus-visible {
+a:focus-visible,
+button:focus-visible,
+select:focus-visible,
+tr.clickable:focus-visible {
   outline: 2px solid var(--accent-teal);
   outline-offset: 2px;
 }
@@ -70,11 +93,11 @@ a:focus-visible, button:focus-visible, select:focus-visible, tr.clickable:focus-
 code {
   font-family: var(--font-mono);
   font-size: 12px;
-  background: var(--bg-elevated);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   padding: 1px 5px;
   border-radius: var(--radius-xs);
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 /* --- Application Shell --- */
@@ -101,14 +124,14 @@ code {
 .sidebar-top {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 24px;
 }
 
 .brand-link {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px 4px;
+  padding: 2px 6px;
   text-decoration: none;
 }
 
@@ -118,46 +141,48 @@ code {
 
 .brand-lockup-img {
   display: block;
-  width: 186px;
-  height: 45px;
+  width: 158px;
+  height: 36px;
 }
 
 .brand-mobile {
   display: none;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   min-width: 0;
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   display: block;
   flex-shrink: 0;
 }
 
 .brand-mobile-title {
+  display: block;
   margin: 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: -0.01em;
+  color: var(--ink-primary);
+  letter-spacing: 0.04em;
   white-space: nowrap;
 }
 
 .brand-mobile-sub {
+  display: block;
   margin: 0;
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   white-space: nowrap;
 }
 
 .nav-section-label {
   font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.09em;
   text-transform: uppercase;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   padding: 0 10px;
   margin: 0 0 8px 0;
 }
@@ -175,7 +200,7 @@ code {
   gap: 10px;
   padding: 9px 12px;
   border-radius: var(--radius-sm);
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-size: 13.5px;
   font-weight: 500;
   text-decoration: none;
@@ -183,23 +208,23 @@ code {
 }
 
 .nav-link:hover {
-  background: var(--bg-surface);
-  color: var(--text-primary);
+  background: var(--bg-active-nav);
+  color: var(--ink-primary);
   text-decoration: none;
 }
 
 .nav-link.active {
-  background: var(--bg-surface);
-  color: var(--text-primary);
+  background: var(--bg-active-nav);
+  color: var(--ink-primary);
   font-weight: 600;
-  box-shadow: inset 2px 0 0 0 var(--accent-teal);
+  box-shadow: inset 2.5px 0 0 0 var(--accent-teal);
 }
 
 .nav-icon {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .nav-link.active .nav-icon,
@@ -212,7 +237,7 @@ code {
   padding-top: 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .rail-meta-row {
@@ -224,24 +249,24 @@ code {
 }
 
 .rail-meta-key {
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .rail-meta-val {
-  color: var(--text-primary);
-  font-weight: 500;
+  color: var(--ink-primary);
+  font-weight: 600;
   text-align: right;
 }
 
 .rail-disclaimer {
-  margin: 2px 0 0 0;
-  padding: 9px 10px;
+  margin: 4px 0 0 0;
+  padding: 10px 11px;
   border-radius: var(--radius-sm);
-  background: rgba(16, 27, 45, 0.7);
+  background: var(--bg-canvas);
   border: 1px solid var(--border-subtle);
   font-size: 11px;
   line-height: 1.45;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .mobile-bar-actions {
@@ -262,7 +287,7 @@ code {
   position: sticky;
   top: 0;
   z-index: 15;
-  background: rgba(8, 14, 26, 0.92);
+  background: rgba(246, 245, 241, 0.92);
   backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border-subtle);
   padding: 12px 32px;
@@ -282,8 +307,8 @@ code {
 }
 
 .context-crumb {
-  font-size: 12px;
-  color: var(--text-muted);
+  font-size: 12.5px;
+  color: var(--ink-muted);
   font-weight: 500;
 }
 
@@ -294,13 +319,13 @@ code {
 .context-route-name {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .context-bar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -308,7 +333,7 @@ code {
   width: 100%;
   max-width: 1200px;
   margin: 0 auto;
-  padding: 26px 32px 36px 32px;
+  padding: 28px 32px 40px 32px;
   flex: 1;
 }
 
@@ -318,20 +343,20 @@ code {
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
 }
 
 .page-title {
   margin: 0 0 4px 0;
-  font-size: 22px;
+  font-size: 24px;
   font-weight: 700;
   letter-spacing: -0.025em;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .page-subtitle {
   margin: 0;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-size: 13.5px;
   max-width: 720px;
 }
@@ -346,7 +371,7 @@ code {
   border-radius: var(--radius-xs);
   font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.015em;
   white-space: nowrap;
   border: 1px solid transparent;
 }
@@ -365,28 +390,28 @@ code {
   border-color: var(--accent-teal-border);
 }
 
-.tag-mint {
-  background: var(--accent-mint-soft);
-  color: var(--accent-mint);
-  border-color: var(--accent-mint-border);
+.tag-success {
+  background: var(--status-success-soft);
+  color: var(--status-success);
+  border-color: var(--status-success-border);
 }
 
-.tag-gold {
-  background: var(--accent-gold-soft);
-  color: var(--accent-gold);
-  border-color: var(--accent-gold-border);
+.tag-warning {
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+  border-color: var(--status-warning-border);
 }
 
 .tag-danger {
-  background: var(--accent-danger-soft);
-  color: var(--accent-danger);
-  border-color: var(--accent-danger-border);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+  border-color: var(--status-danger-border);
 }
 
 .tag-neutral {
-  background: var(--neutral-soft);
-  color: var(--text-secondary);
-  border-color: var(--border-subtle);
+  background: var(--status-neutral-soft);
+  color: var(--status-neutral);
+  border-color: var(--status-neutral-border);
 }
 
 .btn {
@@ -396,30 +421,33 @@ code {
   gap: 6px;
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
-  color: var(--text-primary);
+  color: var(--ink-primary);
   padding: 6px 12px;
   border-radius: var(--radius-sm);
   font-family: var(--font-sans);
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
+  box-shadow: var(--shadow-btn);
   transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .btn:hover:not(:disabled) {
-  background: var(--bg-elevated);
-  border-color: var(--accent-teal-border);
+  background: var(--bg-hover);
+  border-color: var(--ink-muted);
 }
 
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+  box-shadow: none;
 }
 
 .btn-icon {
   width: 13px;
   height: 13px;
   flex-shrink: 0;
+  color: var(--ink-secondary);
 }
 
 /* --- Provenance Strip & Exception Alerts --- */
@@ -431,17 +459,17 @@ code {
   gap: 14px;
   flex-wrap: wrap;
   padding: 11px 16px;
-  margin-bottom: 18px;
+  margin-bottom: 20px;
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  box-shadow: inset 0 1px 0 0 rgba(241, 245, 249, 0.03);
+  box-shadow: var(--shadow-card);
 }
 
 .provenance-items {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -451,7 +479,7 @@ code {
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .provenance-divider {
@@ -463,7 +491,7 @@ code {
 
 .provenance-ts {
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -474,21 +502,21 @@ code {
   justify-content: space-between;
   gap: 14px;
   flex-wrap: wrap;
-  padding: 11px 16px;
-  margin-bottom: 18px;
+  padding: 12px 16px;
+  margin-bottom: 20px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
 }
 
-.alert-strip-gold {
-  border-color: var(--accent-gold-border);
-  background: rgba(231, 182, 92, 0.07);
+.alert-strip-warning {
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-soft);
 }
 
 .alert-strip-danger {
-  border-color: var(--accent-danger-border);
-  background: rgba(224, 90, 102, 0.08);
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-soft);
 }
 
 .alert-strip-body {
@@ -500,13 +528,13 @@ code {
   margin: 0 0 2px 0;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .alert-strip-text {
   margin: 0;
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 /* --- Cards & KPI Hierarchy --- */
@@ -515,9 +543,9 @@ code {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 20px;
+  padding: 20px 22px;
   min-width: 0;
-  box-shadow: inset 0 1px 0 0 rgba(241, 245, 249, 0.03);
+  box-shadow: var(--shadow-card);
 }
 
 .card-flush {
@@ -530,12 +558,12 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
   flex-wrap: wrap;
 }
 
 .card-flush .card-header {
-  padding: 16px 20px 14px 20px;
+  padding: 16px 22px 14px 22px;
   margin-bottom: 0;
   border-bottom: 1px solid var(--border-subtle);
 }
@@ -549,45 +577,32 @@ code {
 
 .card-title {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 15px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   letter-spacing: -0.01em;
 }
 
 .card-caption {
   margin: 0;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .kpi-primary-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .kpi-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 18px 20px;
+  padding: 20px 22px;
   min-width: 0;
-  position: relative;
-  box-shadow: inset 0 1px 0 0 rgba(241, 245, 249, 0.03);
-}
-
-.kpi-card-teal {
-  border-top: 2px solid var(--accent-teal);
-}
-
-.kpi-card-mint {
-  border-top: 2px solid var(--accent-mint);
-}
-
-.kpi-card-gold {
-  border-top: 2px solid var(--accent-gold);
+  box-shadow: var(--shadow-card);
 }
 
 .kpi-head {
@@ -595,42 +610,43 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 12px;
 }
 
 .kpi-label {
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-muted);
+  letter-spacing: 0.07em;
+  color: var(--ink-muted);
   margin: 0;
 }
 
 .kpi-scope {
   font-size: 11px;
-  color: var(--text-muted);
+  font-weight: 500;
+  color: var(--ink-muted);
 }
 
 .kpi-value {
-  font-size: 28px;
+  font-size: 30px;
   font-weight: 700;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
   margin: 0 0 6px 0;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .kpi-sub {
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   margin: 0;
   font-variant-numeric: tabular-nums;
 }
 
 .kpi-sub-muted {
-  color: var(--text-muted);
+  color: var(--ink-muted);
   font-size: 12px;
 }
 
@@ -638,18 +654,19 @@ code {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 22px;
 }
 
 .posture-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 15px 18px;
+  padding: 16px 20px;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  box-shadow: var(--shadow-card);
 }
 
 .posture-top {
@@ -659,18 +676,10 @@ code {
   gap: 10px;
 }
 
-.posture-headline {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
 .posture-metric {
   font-size: 16px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
   margin: 0;
 }
@@ -681,7 +690,7 @@ code {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
   gap: 16px;
-  margin-bottom: 20px;
+  margin-bottom: 22px;
 }
 
 .alloc-stack {
@@ -712,23 +721,22 @@ code {
 .alloc-asset-name {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .alloc-total {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
 }
 
 .alloc-bar-frame {
   width: 100%;
-  height: 12px;
+  height: 11px;
   border-radius: 6px;
   overflow: hidden;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-subtle);
+  background: var(--bar-track);
 }
 
 .alloc-bar-svg {
@@ -738,19 +746,19 @@ code {
 }
 
 .alloc-seg-track {
-  fill: var(--bg-elevated);
+  fill: var(--bar-track);
 }
 
 .alloc-seg-swept {
-  fill: var(--accent-teal);
+  fill: var(--bar-settled);
 }
 
 .alloc-seg-pending {
-  fill: var(--accent-mint);
+  fill: var(--bar-pending);
 }
 
 .alloc-seg-quarantined {
-  fill: var(--accent-gold);
+  fill: var(--bar-quarantined);
 }
 
 .alloc-legend {
@@ -760,9 +768,9 @@ code {
 }
 
 .alloc-legend-item {
-  padding: 10px 12px;
+  padding: 11px 12px;
   border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -773,11 +781,11 @@ code {
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .swatch {
@@ -787,35 +795,36 @@ code {
   flex-shrink: 0;
 }
 
-.swatch-teal { background: var(--accent-teal); }
-.swatch-mint { background: var(--accent-mint); }
-.swatch-gold { background: var(--accent-gold); }
+.swatch-settled { background: var(--bar-settled); }
+.swatch-pending { background: var(--bar-pending); }
+.swatch-quarantined { background: var(--bar-quarantined); }
 
 .alloc-legend-val {
   font-size: 15px;
   font-weight: 700;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   font-variant-numeric: tabular-nums;
 }
 
 .alloc-legend-meta {
   font-size: 11.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 .alloc-footnote {
-  margin: 6px 0 0 0;
+  margin: 12px 0 0 0;
   font-size: 12px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
+  line-height: 1.5;
 }
 
 .alloc-unavailable {
   padding: 18px 16px;
   border-radius: var(--radius-sm);
   border: 1px dashed var(--border-strong);
-  background: var(--bg-elevated);
-  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
   font-size: 13px;
 }
 
@@ -837,7 +846,7 @@ code {
   align-items: start;
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
 }
 
@@ -846,10 +855,10 @@ code {
   height: 24px;
   border-radius: 50%;
   background: var(--bg-surface);
-  border: 1px solid var(--accent-teal-border);
-  color: var(--accent-teal);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-primary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -857,27 +866,29 @@ code {
   margin-top: 1px;
 }
 
-.pipeline-step-gold .pipeline-num {
-  border-color: var(--accent-gold-border);
-  color: var(--accent-gold);
+.pipeline-step-teal .pipeline-num {
+  border-color: var(--accent-teal-border);
+  color: var(--accent-teal);
+  background: var(--accent-teal-soft);
 }
 
-.pipeline-step-mint .pipeline-num {
-  border-color: var(--accent-mint-border);
-  color: var(--accent-mint);
+.pipeline-step-warning .pipeline-num {
+  border-color: var(--status-warning-border);
+  color: var(--status-warning);
+  background: var(--status-warning-soft);
 }
 
 .pipeline-title {
   margin: 0 0 2px 0;
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .pipeline-desc {
   margin: 0;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   line-height: 1.45;
 }
 
@@ -893,22 +904,28 @@ code {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 12px;
+  padding: 12px 13px;
   border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   text-decoration: none;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .timeline-node:hover {
   border-color: var(--accent-teal-border);
-  background: var(--bg-hover);
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-card);
   text-decoration: none;
 }
 
-.timeline-node-gold {
-  border-color: var(--accent-gold-border);
+.timeline-node-warning {
+  border-color: var(--status-warning-border);
+  background: var(--status-warning-soft);
+}
+
+.timeline-node-warning:hover {
+  border-color: var(--status-warning);
 }
 
 .timeline-step-row {
@@ -918,23 +935,39 @@ code {
   gap: 6px;
 }
 
+.timeline-step-badge {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+}
+
+.timeline-node-warning .timeline-step-badge {
+  color: var(--status-warning);
+  border-color: var(--status-warning-border);
+}
+
 .timeline-ledger {
   font-family: var(--font-mono);
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
 .timeline-label {
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   line-height: 1.3;
 }
 
 .timeline-detail {
   font-size: 11.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -948,7 +981,7 @@ code {
 /* --- Sections & Tables --- */
 
 .section-gap {
-  margin-bottom: 20px;
+  margin-bottom: 22px;
 }
 
 .mono {
@@ -965,28 +998,28 @@ code {
 }
 
 .text-muted {
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .text-secondary {
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .cell-primary {
   font-weight: 600;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 .cell-sub {
   display: block;
   margin-top: 2px;
   font-size: 11.5px;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .row-chevron {
-  color: var(--text-muted);
-  font-size: 14px;
+  color: var(--ink-muted);
+  font-size: 15px;
   text-align: right;
   width: 24px;
 }
@@ -1002,6 +1035,7 @@ code {
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   overflow: hidden;
+  box-shadow: var(--shadow-card);
 }
 
 table {
@@ -1017,8 +1051,8 @@ thead th {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--text-muted);
-  background: rgba(11, 19, 34, 0.72);
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
   border-bottom: 1px solid var(--border-subtle);
   white-space: nowrap;
 }
@@ -1031,7 +1065,7 @@ tbody td {
   padding: 12px 13px;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: middle;
-  color: var(--text-primary);
+  color: var(--ink-primary);
 }
 
 tbody tr:last-child td {
@@ -1057,11 +1091,11 @@ td.mono {
 
 .card-prose {
   margin: 0;
-  padding: 12px 20px;
+  padding: 12px 22px;
   font-size: 13px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   border-bottom: 1px solid var(--border-subtle);
-  background: rgba(11, 19, 34, 0.35);
+  background: var(--bg-subtle);
 }
 
 /* --- Filters & Pagination --- */
@@ -1072,10 +1106,11 @@ td.mono {
   gap: 12px;
   flex-wrap: wrap;
   margin-bottom: 16px;
-  padding: 14px 16px;
+  padding: 14px 18px;
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
 }
 
 .field {
@@ -1089,13 +1124,13 @@ td.mono {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  color: var(--text-muted);
+  color: var(--ink-muted);
   font-weight: 600;
 }
 
 .field select {
-  background: var(--bg-elevated);
-  color: var(--text-primary);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 7px 10px;
@@ -1114,7 +1149,7 @@ td.mono {
 
 .pagination-meta {
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1128,7 +1163,7 @@ td.mono {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(4, 8, 16, 0.74);
+  background: rgba(15, 27, 45, 0.34);
   backdrop-filter: blur(2px);
   z-index: 50;
   display: none;
@@ -1143,9 +1178,10 @@ td.mono {
   width: 100%;
   max-width: 560px;
   height: 100%;
-  background: var(--bg-rail);
-  border-left: 1px solid var(--border-strong);
-  padding: 22px 24px;
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-drawer);
+  padding: 24px 26px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1169,43 +1205,43 @@ td.mono {
 
 .drawer-note {
   margin: 0;
-  padding: 11px 13px;
+  padding: 12px 14px;
   border-radius: var(--radius-sm);
-  background: var(--bg-surface);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
 }
 
 .drawer-section-title {
   margin: 4px 0 0 0;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: var(--text-muted);
+  color: var(--ink-muted);
 }
 
 .kv-list {
   display: grid;
-  grid-template-columns: 156px minmax(0, 1fr);
+  grid-template-columns: 154px minmax(0, 1fr);
   gap: 10px 14px;
   margin: 0;
   font-size: 13px;
   padding: 14px 16px;
   border-radius: var(--radius-md);
-  background: var(--bg-surface);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
 }
 
 .kv-list dt {
-  color: var(--text-muted);
+  color: var(--ink-muted);
   font-weight: 500;
 }
 
 .kv-list dd {
   margin: 0;
-  color: var(--text-primary);
+  color: var(--ink-primary);
   word-break: break-word;
 }
 
@@ -1222,38 +1258,38 @@ td.mono {
 }
 
 .glossary-item {
-  padding: 13px 14px;
+  padding: 14px 15px;
   border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
+  background: var(--bg-subtle);
   border: 1px solid var(--border-subtle);
 }
 
 .glossary-item h4 {
   margin: 0 0 5px 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-primary);
   font-family: var(--font-mono);
 }
 
 .glossary-item p {
   margin: 0;
   font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.45;
+  color: var(--ink-secondary);
+  line-height: 1.5;
 }
 
 .empty-state {
-  padding: 28px 18px;
+  padding: 32px 18px;
   text-align: center;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-size: 13.5px;
 }
 
 .footer {
   border-top: 1px solid var(--border-subtle);
-  padding: 16px 32px 24px 32px;
-  color: var(--text-muted);
+  padding: 18px 32px 26px 32px;
+  color: var(--ink-muted);
   font-size: 12px;
   display: flex;
   justify-content: space-between;
@@ -1366,7 +1402,11 @@ td.mono {
   }
 
   .page-title {
-    font-size: 19px;
+    font-size: 20px;
+  }
+
+  .kpi-value {
+    font-size: 26px;
   }
 
   .kpi-primary-grid,
@@ -1395,7 +1435,7 @@ td.mono {
   }
 
   .drawer {
-    padding: 16px;
+    padding: 18px 16px;
   }
 }
 `;
@@ -1413,52 +1453,52 @@ export const OPS_CONSOLE_JS = `(function () {
 
   const PROOF_TIMELINE = [
     {
-      step: '01',
+      step: 'Tx 01',
       ledger: '6373186',
       label: 'Vault Deployed',
       detail: 'WFlowVault v1',
       hash: '9f4c8243fa09342dfde06b7c5da060670469ec768c3475988d703b6c29768a27',
-      tone: 'teal',
+      tone: 'neutral',
     },
     {
-      step: '02',
+      step: 'Tx 02',
       ledger: '6373190',
       label: 'CAP-84 Deposit',
       detail: '+25 XLM · Attributed',
       hash: '62c1cc57dc5487bbc7dd7a92d2e8875cbd184221de6dedc8d247715c49acf31f',
-      tone: 'mint',
+      tone: 'neutral',
     },
     {
-      step: '03',
+      step: 'Tx 03',
       ledger: '6373191',
       label: 'Bare Transfer',
       detail: '5 XLM · Quarantined',
       hash: '5ebce357bafa3748035908d90f58edd22b941e43b0275571186d65e9ac4d913f',
-      tone: 'gold',
+      tone: 'warning',
     },
     {
-      step: '04',
+      step: 'Tx 04',
       ledger: '6373193',
       label: 'Sweep Batch #0',
       detail: '25 XLM → Treasury',
       hash: '1bf28863a1552aa1d9a32154c7697787e5834c4f57cb4554bb00cfac66749c83',
-      tone: 'teal',
+      tone: 'neutral',
     },
     {
-      step: '05',
+      step: 'Tx 05',
       ledger: '6373195',
       label: 'CAP-84 Deposit',
       detail: '+15 XLM · Attributed',
       hash: 'abafc13ae554552f251f7fdfedbb189a4c313a182e0f68bc6c685bbef05a3005',
-      tone: 'mint',
+      tone: 'neutral',
     },
     {
-      step: '06',
+      step: 'Tx 06',
       ledger: '6373197',
       label: 'Sweep Batch #1',
       detail: '15 XLM · Post-Restart',
       hash: '33a350a3f9d7d1b42423f7d4d3fff9eda41524f26b995224cbf9e5f5dcd9123b',
-      tone: 'teal',
+      tone: 'neutral',
     },
   ];
 
@@ -1549,9 +1589,10 @@ export const OPS_CONSOLE_JS = `(function () {
 
   function tagToneForStatus(status) {
     const s = String(status || '').toUpperCase();
-    if (['VERIFIED', 'MATCH', 'HEALTHY', 'CONFIRMED', 'SWEPT', 'ATTRIBUTED'].includes(s)) return 'tag-mint';
-    if (['HISTORICAL_RECORD', 'HISTORICAL_TESTNET_EVIDENCE', 'LIVE_CONTROL_PLANE'].includes(s)) return 'tag-teal';
-    if (['QUARANTINED', 'DEGRADED', 'STALE', 'SWEEP_QUEUED', 'SUBMITTED', 'DISABLED', 'UNATTRIBUTED_NO_MUXED_ID', 'UNATTRIBUTED_UNKNOWN_ID', 'DISABLED_ADDRESS_DEPOSIT'].includes(s)) return 'tag-gold';
+    if (['VERIFIED', 'MATCH', 'HEALTHY', 'CONFIRMED', 'SWEPT', 'ATTRIBUTED'].includes(s)) return 'tag-success';
+    if (['LIVE_CONTROL_PLANE'].includes(s)) return 'tag-teal';
+    if (['HISTORICAL_RECORD', 'HISTORICAL_TESTNET_EVIDENCE', 'DISABLED'].includes(s)) return 'tag-neutral';
+    if (['QUARANTINED', 'DEGRADED', 'STALE', 'SWEEP_QUEUED', 'SUBMITTED', 'UNATTRIBUTED_NO_MUXED_ID', 'UNATTRIBUTED_UNKNOWN_ID', 'DISABLED_ADDRESS_DEPOSIT'].includes(s)) return 'tag-warning';
     if (['HALTED', 'FAILED', 'DRIFT_HALTED', 'WASM_MISMATCH_HALTED', 'FAILED_TERMINAL', 'RECONCILIATION_REQUIRED', 'UNAVAILABLE'].includes(s)) return 'tag-danger';
     return 'tag-neutral';
   }
@@ -1566,6 +1607,7 @@ export const OPS_CONSOLE_JS = `(function () {
     drawerTitle.textContent = title;
     drawerBody.innerHTML = html;
     drawerBackdrop.classList.add('open');
+    if (drawerClose) drawerClose.focus();
   }
 
   function closeDrawer() {
@@ -1598,8 +1640,8 @@ export const OPS_CONSOLE_JS = `(function () {
   function renderProvenanceStrip(data) {
     const isHistorical = data.evidenceClass === 'HISTORICAL_TESTNET_EVIDENCE';
     const sourceTag = isHistorical
-      ? statusTag('Historical Testnet Evidence', 'tag-teal')
-      : statusTag('Live Control-Plane BFF', 'tag-mint');
+      ? statusTag('Historical Testnet Evidence', 'tag-neutral')
+      : statusTag('Live Control-Plane BFF', 'tag-teal');
 
     let liveHtml = '';
     if (data.liveChainVerification) {
@@ -1640,18 +1682,18 @@ export const OPS_CONSOLE_JS = `(function () {
         statusTag('Unavailable', 'tag-danger') +
       '</div>';
     } else if (data.stale) {
-      html += '<div class="alert-strip alert-strip-gold">' +
+      html += '<div class="alert-strip alert-strip-warning">' +
         '<div class="alert-strip-body">' +
           '<p class="alert-strip-title">Stale Health Snapshot</p>' +
           '<p class="alert-strip-text">The latest Keeper health check exceeds the freshness threshold. Verify Keeper liveness before relying on operational posture.</p>' +
         '</div>' +
-        statusTag('Stale Snapshot', 'tag-gold') +
+        statusTag('Stale Snapshot', 'tag-warning') +
       '</div>';
     }
 
     if (data.liveChainVerification && (data.liveChainVerification.status === 'FAILED' || data.liveChainVerification.status === 'UNAVAILABLE')) {
       const lv = data.liveChainVerification;
-      const cls = lv.status === 'FAILED' ? 'alert-strip-danger' : 'alert-strip-gold';
+      const cls = lv.status === 'FAILED' ? 'alert-strip-danger' : 'alert-strip-warning';
       html += '<div class="alert-strip ' + cls + '">' +
         '<div class="alert-strip-body">' +
           '<p class="alert-strip-title">Live Stellar Testnet Verification: ' + esc(humanLabel(lv.status)) + '</p>' +
@@ -1707,26 +1749,26 @@ export const OPS_CONSOLE_JS = `(function () {
         '<span class="alloc-total">' + (isHistorical ? 'Historical Observed: ' : 'Total Observed: ') + esc(formatXlm(total.toString(), asset.assetLabel)) + '</span>' +
       '</div>' +
       '<div class="alloc-bar-frame">' +
-        '<svg class="alloc-bar-svg" viewBox="0 0 1000 12" preserveAspectRatio="none" role="img" aria-label="Custody allocation breakdown for ' + esc(asset.assetLabel) + '">' +
-          '<rect class="alloc-seg-track" x="0" y="0" width="1000" height="12" />' +
-          (wSwept > 0 ? '<rect class="alloc-seg-swept" x="0" y="0" width="' + wSwept + '" height="12" />' : '') +
-          (wPending > 0 ? '<rect class="alloc-seg-pending" x="' + xPending + '" y="0" width="' + wPending + '" height="12" />' : '') +
-          (wQuarantined > 0 ? '<rect class="alloc-seg-quarantined" x="' + xQuarantined + '" y="0" width="' + wQuarantined + '" height="12" />' : '') +
+        '<svg class="alloc-bar-svg" viewBox="0 0 1000 11" preserveAspectRatio="none" role="img" aria-label="Custody allocation breakdown for ' + esc(asset.assetLabel) + '">' +
+          '<rect class="alloc-seg-track" x="0" y="0" width="1000" height="11" />' +
+          (wSwept > 0 ? '<rect class="alloc-seg-swept" x="0" y="0" width="' + wSwept + '" height="11" />' : '') +
+          (wPending > 0 ? '<rect class="alloc-seg-pending" x="' + xPending + '" y="0" width="' + wPending + '" height="11" />' : '') +
+          (wQuarantined > 0 ? '<rect class="alloc-seg-quarantined" x="' + xQuarantined + '" y="0" width="' + wQuarantined + '" height="11" />' : '') +
         '</svg>' +
       '</div>' +
       '<div class="alloc-legend">' +
         '<div class="alloc-legend-item">' +
-          '<span class="alloc-legend-label"><span class="swatch swatch-teal" aria-hidden="true"></span>Settled Sweeps</span>' +
+          '<span class="alloc-legend-label"><span class="swatch swatch-settled" aria-hidden="true"></span>Settled Sweeps</span>' +
           '<span class="alloc-legend-val">' + esc(formatXlm(swept.toString(), asset.assetLabel)) + '</span>' +
           '<span class="alloc-legend-meta">' + esc(pctSwept) + ' · ' + esc(formatInt(asset.confirmedSettlementBatchCount)) + ' batch(es)</span>' +
         '</div>' +
         '<div class="alloc-legend-item">' +
-          '<span class="alloc-legend-label"><span class="swatch swatch-mint" aria-hidden="true"></span>Pending Sweep</span>' +
+          '<span class="alloc-legend-label"><span class="swatch swatch-pending" aria-hidden="true"></span>Pending Sweep</span>' +
           '<span class="alloc-legend-val">' + esc(formatXlm(pending.toString(), asset.assetLabel)) + '</span>' +
           '<span class="alloc-legend-meta">' + esc(pctPending) + ' · ' + esc(formatInt(asset.pendingSweepDepositCount)) + ' deposit(s)</span>' +
         '</div>' +
         '<div class="alloc-legend-item">' +
-          '<span class="alloc-legend-label"><span class="swatch swatch-gold" aria-hidden="true"></span>Quarantined</span>' +
+          '<span class="alloc-legend-label"><span class="swatch swatch-quarantined" aria-hidden="true"></span>Quarantined</span>' +
           '<span class="alloc-legend-val">' + esc(formatXlm(quarantined.toString(), asset.assetLabel)) + '</span>' +
           '<span class="alloc-legend-meta">' + esc(pctQuarantined) + ' · ' + esc(formatInt(asset.quarantinedDepositCount)) + ' excluded</span>' +
         '</div>' +
@@ -1739,10 +1781,10 @@ export const OPS_CONSOLE_JS = `(function () {
     const headerBadge = data.upstreamAvailable === false
       ? statusTag('Unavailable', 'tag-danger')
       : data.stale
-        ? statusTag('Stale Snapshot', 'tag-gold')
+        ? statusTag('Stale Snapshot', 'tag-warning')
         : isHistorical
-          ? statusTag('Historical E2E Split', 'tag-teal')
-          : statusTag('Verified Aggregates', 'tag-mint');
+          ? statusTag('Historical E2E Split', 'tag-neutral')
+          : statusTag('Verified Aggregates', 'tag-success');
 
     let bodyHtml = '';
     if (data.upstreamAvailable === false) {
@@ -1781,24 +1823,24 @@ export const OPS_CONSOLE_JS = `(function () {
           '<h2 class="card-title">CAP-84 Custody Pipeline</h2>' +
           '<p class="card-caption">Operational separation on Stellar Protocol 30</p>' +
         '</div>' +
-        statusTag('Testnet Only · Not Audited', 'tag-gold') +
+        statusTag('Testnet Only · Not Audited', 'tag-warning') +
       '</div>' +
       '<ol class="pipeline-list">' +
-        '<li class="pipeline-step pipeline-step-mint">' +
+        '<li class="pipeline-step">' +
           '<span class="pipeline-num">1</span>' +
           '<div>' +
             '<p class="pipeline-title">Native CAP-84 W-Address Ingress</p>' +
             '<p class="pipeline-desc">Stellar Protocol 30 / CAP-84 specifies muxed contract addresses (<code>W</code>-addresses) and emits <code>to_muxed_id</code> in SAC transfer events.</p>' +
           '</div>' +
         '</li>' +
-        '<li class="pipeline-step pipeline-step-gold">' +
+        '<li class="pipeline-step pipeline-step-warning">' +
           '<span class="pipeline-num">2</span>' +
           '<div>' +
             '<p class="pipeline-title">Zero-Key Indexer &amp; Quarantine</p>' +
             '<p class="pipeline-desc">Attributes valid muxed deposits to customer records; quarantines bare <code>C</code>-address transfers fail-closed so unattributed funds never sweep.</p>' +
           '</div>' +
         '</li>' +
-        '<li class="pipeline-step">' +
+        '<li class="pipeline-step pipeline-step-teal">' +
           '<span class="pipeline-num">3</span>' +
           '<div>' +
             '<p class="pipeline-title">Sweeper-Only Settler</p>' +
@@ -1820,15 +1862,15 @@ export const OPS_CONSOLE_JS = `(function () {
     if (data.evidenceClass !== 'HISTORICAL_TESTNET_EVIDENCE') return '';
     const lv = data.liveChainVerification;
     const verifyBadge = lv && lv.status === 'VERIFIED'
-      ? statusTag('6/6 Confirmed on Horizon', 'tag-mint')
-      : statusTag('Recorded Dec 21, 2026', 'tag-teal');
+      ? statusTag('6/6 Confirmed on Horizon', 'tag-success')
+      : statusTag('Recorded Dec 21, 2026', 'tag-neutral');
 
     const nodes = PROOF_TIMELINE.map(function (item) {
-      const nodeCls = item.tone === 'gold' ? 'timeline-node timeline-node-gold' : 'timeline-node';
+      const nodeCls = item.tone === 'warning' ? 'timeline-node timeline-node-warning' : 'timeline-node';
       const url = 'https://stellar.expert/explorer/testnet/tx/' + item.hash;
       return '<a class="' + nodeCls + '" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' +
         '<div class="timeline-step-row">' +
-          '<span class="status-tag tag-' + esc(item.tone) + '">Tx ' + esc(item.step) + '</span>' +
+          '<span class="timeline-step-badge">' + esc(item.step) + '</span>' +
           '<span class="timeline-ledger">#' + esc(formatInt(item.ledger)) + '</span>' +
         '</div>' +
         '<span class="timeline-label">' + esc(item.label) + '</span>' +
@@ -1858,7 +1900,7 @@ export const OPS_CONSOLE_JS = `(function () {
         '<div class="drawer-badges">' +
           statusTag(humanLabel(d.status), tagToneForStatus(d.status)) +
           statusTag(humanLabel(d.classification), tagToneForStatus(d.classification)) +
-          statusTag(d.dataSource === 'HISTORICAL_TESTNET_EVIDENCE' ? 'Historical Evidence' : 'Live Record', 'tag-teal') +
+          statusTag(d.dataSource === 'HISTORICAL_TESTNET_EVIDENCE' ? 'Historical Evidence' : 'Live Record', 'tag-neutral') +
         '</div>' +
         (d.note ? '<p class="drawer-note">' + esc(d.note) + '</p>' : '') +
         '<p class="drawer-section-title">Custody &amp; Attribution</p>' +
@@ -1913,7 +1955,7 @@ export const OPS_CONSOLE_JS = `(function () {
       const html =
         '<div class="drawer-badges">' +
           statusTag(humanLabel(s.state), tagToneForStatus(s.state)) +
-          (s.isRescue ? statusTag('Out-of-Band Rescue', 'tag-gold') : statusTag('Authorized Sweep', 'tag-teal')) +
+          (s.isRescue ? statusTag('Out-of-Band Rescue', 'tag-warning') : statusTag('Authorized Sweep', 'tag-teal')) +
         '</div>' +
         (s.note ? '<p class="drawer-note">' + esc(s.note) + '</p>' : '') +
         '<p class="drawer-section-title">Batch Specification</p>' +
@@ -1951,7 +1993,7 @@ export const OPS_CONSOLE_JS = `(function () {
 
       const recentDepRows = data.recentDeposits.length
         ? data.recentDeposits.map(function (d) {
-            return '<tr class="clickable" data-deposit-id="' + esc(d.depositId) + '">' +
+            return '<tr class="clickable" tabindex="0" data-deposit-id="' + esc(d.depositId) + '">' +
               '<td class="mono"><span class="cell-primary">' + esc(shortHash(d.depositId)) + '</span><span class="cell-sub">' + esc(d.assetLabel) + '</span></td>' +
               '<td>' + statusTag(humanLabel(d.classification), tagToneForStatus(d.classification)) + '</td>' +
               '<td>' + statusTag(humanLabel(d.status), tagToneForStatus(d.status)) + '</td>' +
@@ -1965,7 +2007,7 @@ export const OPS_CONSOLE_JS = `(function () {
 
       const recentSetRows = data.recentSettlements.length
         ? data.recentSettlements.map(function (s) {
-            return '<tr class="clickable" data-settlement-id="' + esc(s.sweepBatchId) + '">' +
+            return '<tr class="clickable" tabindex="0" data-settlement-id="' + esc(s.sweepBatchId) + '">' +
               '<td class="mono"><span class="cell-primary">' + esc(shortHash(s.sweepBatchId)) + '</span><span class="cell-sub">' + esc(s.assetLabel) + '</span></td>' +
               '<td class="num mono">Nonce #' + esc(s.expectedNonce ?? '?') + '</td>' +
               '<td>' + statusTag(humanLabel(s.state), tagToneForStatus(s.state)) + '</td>' +
@@ -1990,17 +2032,17 @@ export const OPS_CONSOLE_JS = `(function () {
         '</div>' +
         renderProvenanceStrip(data) +
         '<div class="kpi-primary-grid">' +
-          '<div class="kpi-card kpi-card-mint">' +
+          '<div class="kpi-card">' +
             '<div class="kpi-head"><p class="kpi-label">Attributed Deposits</p><span class="kpi-scope">' + esc(scopeTag) + '</span></div>' +
             '<p class="kpi-value">' + (m.attributedDepositCount !== null ? esc(formatInt(m.attributedDepositCount)) : 'Unavailable') + '</p>' +
             '<p class="kpi-sub">' + (m.totalDepositedStroops !== null ? esc(formatXlm(m.totalDepositedStroops, m.assetLabel)) + ' <span class="kpi-sub-muted">(' + esc(formatInt(m.totalDepositedStroops)) + ' stroops)</span>' : 'See per-asset breakdown below') + '</p>' +
           '</div>' +
-          '<div class="kpi-card kpi-card-teal">' +
+          '<div class="kpi-card">' +
             '<div class="kpi-head"><p class="kpi-label">Settled Sweep Volume</p><span class="kpi-scope">' + esc(scopeTag) + '</span></div>' +
             '<p class="kpi-value">' + (m.settledAmountStroops !== null ? esc(formatXlm(m.settledAmountStroops, m.assetLabel)) : (data.assetAggregates && data.assetAggregates.length > 1 ? 'Multi-Asset' : 'Unavailable')) + '</p>' +
             '<p class="kpi-sub">' + (m.settledBatchCount !== null ? esc(formatInt(m.settledBatchCount)) + ' confirmed sweep batches' : 'Summary unavailable') + '</p>' +
           '</div>' +
-          '<div class="kpi-card kpi-card-gold">' +
+          '<div class="kpi-card">' +
             '<div class="kpi-head"><p class="kpi-label">Quarantined Deposits</p><span class="kpi-scope">Excluded from Sweeps</span></div>' +
             '<p class="kpi-value">' + (m.quarantinedDepositCount !== null ? esc(formatInt(m.quarantinedDepositCount)) : 'Unavailable') + '</p>' +
             '<p class="kpi-sub">' + (m.quarantinedAmountStroops !== null ? esc(formatXlm(m.quarantinedAmountStroops, m.assetLabel)) + ' held in vault <span class="kpi-sub-muted">(' + esc(formatInt(m.quarantinedAmountStroops)) + ' stroops)</span>' : 'See per-asset breakdown below') + '</p>' +
@@ -2032,7 +2074,7 @@ export const OPS_CONSOLE_JS = `(function () {
           '<div class="card-header">' +
             '<div class="card-title-group">' +
               '<h2 class="card-title">Recent Deposits</h2>' +
-              '<p class="card-caption">Click any row to inspect CAP-84 attribution, quarantine reason, and Stellar Expert evidence</p>' +
+              '<p class="card-caption">Select any row to inspect CAP-84 attribution, quarantine reason, and Stellar Expert evidence</p>' +
             '</div>' +
             '<a href="/deposits">Open Deposit Explorer &rarr;</a>' +
           '</div>' +
@@ -2084,7 +2126,7 @@ export const OPS_CONSOLE_JS = `(function () {
               ? esc(formatTs(d.createdAt))
               : '<span class="text-muted" title="Not recorded in historical proof summary">&mdash;</span>';
 
-            return '<tr class="clickable" data-deposit-id="' + esc(d.depositId) + '">' +
+            return '<tr class="clickable" tabindex="0" data-deposit-id="' + esc(d.depositId) + '">' +
               '<td class="mono"><span class="cell-primary">' + esc(shortHash(d.depositId)) + '</span><span class="cell-sub">' + esc(d.assetLabel) + '</span></td>' +
               '<td>' + custCell + '</td>' +
               '<td>' + addrCell + '</td>' +
@@ -2103,7 +2145,7 @@ export const OPS_CONSOLE_JS = `(function () {
         '<div class="page-header">' +
           '<div>' +
             '<h1 class="page-title">Deposit Explorer</h1>' +
-            '<p class="page-subtitle">Inspect attributed CAP-84 deposits and quarantined bare transfers. Click any row to open full audit evidence.</p>' +
+            '<p class="page-subtitle">Inspect attributed CAP-84 deposits and quarantined bare transfers. Select any row to open full audit evidence.</p>' +
           '</div>' +
         '</div>' +
         renderProvenanceStrip(data) +
@@ -2200,11 +2242,11 @@ export const OPS_CONSOLE_JS = `(function () {
 
       const batchRows = data.settlements.length
         ? data.settlements.map(function (s) {
-            return '<tr class="clickable" data-settlement-id="' + esc(s.sweepBatchId) + '">' +
+            return '<tr class="clickable" tabindex="0" data-settlement-id="' + esc(s.sweepBatchId) + '">' +
               '<td class="mono"><span class="cell-primary">' + esc(shortHash(s.sweepBatchId)) + '</span></td>' +
               '<td class="num mono">Nonce #' + esc(s.expectedNonce ?? '?') + '</td>' +
               '<td>' + statusTag(humanLabel(s.state), tagToneForStatus(s.state)) + '</td>' +
-              '<td>' + (s.isRescue ? statusTag('Rescue', 'tag-gold') : statusTag('Sweep', 'tag-teal')) + '</td>' +
+              '<td>' + (s.isRescue ? statusTag('Rescue', 'tag-warning') : statusTag('Sweep', 'tag-neutral')) + '</td>' +
               '<td class="num align-right"><span class="cell-primary">' + esc(formatXlm(s.amountStroops, s.assetLabel)) + '</span><span class="cell-sub">' + esc(formatInt(s.amountStroops)) + ' stroops</span></td>' +
               '<td class="num align-right mono">' + (s.confirmedLedger ? '#' + esc(formatInt(s.confirmedLedger)) : '—') + '</td>' +
               '<td class="mono">' + (s.txHash && s.stellarExpertUrl ? '<a href="' + esc(s.stellarExpertUrl) + '" target="_blank" rel="noopener noreferrer" data-stop-row="1">' + esc(shortHash(s.txHash)) + ' &nearr;</a>' : '<span class="text-muted">—</span>') + '</td>' +
@@ -2215,7 +2257,7 @@ export const OPS_CONSOLE_JS = `(function () {
 
       const quarantineRows = data.quarantinedDeposits.length
         ? data.quarantinedDeposits.map(function (d) {
-            return '<tr class="clickable" data-deposit-id="' + esc(d.depositId) + '">' +
+            return '<tr class="clickable" tabindex="0" data-deposit-id="' + esc(d.depositId) + '">' +
               '<td class="mono"><span class="cell-primary">' + esc(shortHash(d.depositId)) + '</span></td>' +
               '<td>' + statusTag(humanLabel(d.classification), tagToneForStatus(d.classification)) + '</td>' +
               '<td>' + statusTag(humanLabel(d.status), tagToneForStatus(d.status)) + '</td>' +
@@ -2230,10 +2272,10 @@ export const OPS_CONSOLE_JS = `(function () {
       const boundaryRows = data.securityBoundaries.map(function (b) {
         const zeroKey = /^None\\b/i.test(b.signingAuthority);
         const authTag = zeroKey
-          ? statusTag('Zero Signing Keys', 'tag-mint')
+          ? statusTag('Zero Signing Keys', 'tag-success')
           : /Sweeper role only/i.test(b.signingAuthority)
-            ? statusTag('Sweeper-Only Key', 'tag-gold')
-            : statusTag('On-Chain Roles', 'tag-teal');
+            ? statusTag('Sweeper-Only Key', 'tag-warning')
+            : statusTag('On-Chain Roles', 'tag-neutral');
         return '<tr>' +
           '<td class="mono"><span class="cell-primary">' + esc(b.component) + '</span></td>' +
           '<td>' + esc(b.role) + '</td>' +
@@ -2256,7 +2298,7 @@ export const OPS_CONSOLE_JS = `(function () {
             '<h1 class="page-title">Settlement &amp; Security</h1>' +
             '<p class="page-subtitle">Read-only verification of sweep nonce progression, reconciliation integrity, quarantine isolation, and signing-key boundaries.</p>' +
           '</div>' +
-          statusTag('Read-Only · No Signing Controls', 'tag-teal') +
+          statusTag('Read-Only · No Signing Controls', 'tag-neutral') +
         '</div>' +
         renderProvenanceStrip(data) +
         '<div class="posture-grid">' +
@@ -2271,7 +2313,7 @@ export const OPS_CONSOLE_JS = `(function () {
             '<p class="kpi-sub kpi-sub-muted">' + esc(rec.note) + '</p>' +
           '</div>' +
           '<div class="posture-card">' +
-            '<div class="posture-top"><span class="kpi-label">Keeper On-Chain Authority</span>' + statusTag('Zero Signing Keys', 'tag-mint') + '</div>' +
+            '<div class="posture-top"><span class="kpi-label">Keeper On-Chain Authority</span>' + statusTag('Zero Signing Keys', 'tag-success') + '</div>' +
             '<p class="posture-metric">Off-Chain Halts Only</p>' +
             '<p class="kpi-sub kpi-sub-muted">Keeper halts PostgreSQL processing only. On-chain pause(), unpause(), rescue_token(), and TTL bumps remain separate out-of-band governance actions.</p>' +
           '</div>' +
@@ -2280,7 +2322,7 @@ export const OPS_CONSOLE_JS = `(function () {
           '<div class="card-header">' +
             '<div class="card-title-group">' +
               '<h2 class="card-title">Settlement Batches &amp; Sweep Nonce Progression</h2>' +
-              '<p class="card-caption">Click any batch to inspect included deposits and RPC attempt history</p>' +
+              '<p class="card-caption">Select any batch to inspect included deposits and RPC attempt history</p>' +
             '</div>' +
           '</div>' +
           '<div class="table-wrap"><table><thead><tr>' +
@@ -2293,7 +2335,7 @@ export const OPS_CONSOLE_JS = `(function () {
               '<h2 class="card-title">Quarantined Deposits</h2>' +
               '<p class="card-caption">Unattributed funds isolated out of treasury settlement batches</p>' +
             '</div>' +
-            statusTag('Excluded from Automated Sweeps', 'tag-gold') +
+            statusTag('Excluded from Automated Sweeps', 'tag-warning') +
           '</div>' +
           '<p class="card-prose">Bare transfers sent directly to the vault C-address (without a CAP-84 muxed ID) or to unknown/disabled IDs are quarantined fail-closed by the Indexer so unattributed funds are never swept into treasury batches.</p>' +
           '<div class="table-wrap"><table><thead><tr>' +
@@ -2347,17 +2389,35 @@ export const OPS_CONSOLE_JS = `(function () {
 
   function bindRowClicks() {
     document.querySelectorAll('tr[data-deposit-id]').forEach(function (tr) {
-      tr.addEventListener('click', function (ev) {
-        if (ev.target && ev.target.closest && ev.target.closest('[data-stop-row]')) return;
+      const open = function () {
         const id = tr.getAttribute('data-deposit-id');
         if (id) void inspectDeposit(id);
+      };
+      tr.addEventListener('click', function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest('[data-stop-row]')) return;
+        open();
+      });
+      tr.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          open();
+        }
       });
     });
     document.querySelectorAll('tr[data-settlement-id]').forEach(function (tr) {
-      tr.addEventListener('click', function (ev) {
-        if (ev.target && ev.target.closest && ev.target.closest('[data-stop-row]')) return;
+      const open = function () {
         const id = tr.getAttribute('data-settlement-id');
         if (id) void inspectSettlement(id);
+      };
+      tr.addEventListener('click', function (ev) {
+        if (ev.target && ev.target.closest && ev.target.closest('[data-stop-row]')) return;
+        open();
+      });
+      tr.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          open();
+        }
       });
     });
   }
@@ -2380,7 +2440,7 @@ export const OPS_CONSOLE_JS = `(function () {
 
 export function renderOpsConsoleHtml(activeRoute: ConsoleRoute, mode: OpsConsoleMode): string {
   const modeLabel = mode === 'proof' ? 'TESTNET PROOF MODE' : 'LIVE READ-ONLY BFF';
-  const modeTone = mode === 'proof' ? 'tag-teal' : 'tag-mint';
+  const modeTone = mode === 'proof' ? 'tag-neutral' : 'tag-teal';
   const routeTitle =
     activeRoute === '/deposits'
       ? 'Deposit Explorer'
@@ -2405,12 +2465,12 @@ export function renderOpsConsoleHtml(activeRoute: ConsoleRoute, mode: OpsConsole
       <div class="sidebar-top">
         <div class="sidebar-brand-row">
           <a class="brand-link" href="/" aria-label="W-Flow Operations Console home">
-            <img class="brand-lockup-img" src="/assets/logo-horizontal.svg" alt="W-Flow — Deposit Infrastructure" width="186" height="45" />
+            <img class="brand-lockup-img" src="/assets/logo-horizontal.svg" alt="W-FLOW" width="158" height="36" />
             <span class="brand-mobile">
-              <img class="brand-mark" src="/assets/logo-symbol.svg" alt="W-Flow logo" width="30" height="30" />
+              <img class="brand-mark" src="/assets/logo-symbol.svg" alt="W-Flow logo" width="28" height="28" />
               <span>
-                <span class="brand-mobile-title">W-Flow Operations Console</span>
-                <span class="brand-mobile-sub">Stellar CAP-84 Custody</span>
+                <span class="brand-mobile-title">W-FLOW</span>
+                <span class="brand-mobile-sub">Operations Console</span>
               </span>
             </span>
           </a>

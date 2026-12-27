@@ -1,8 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="W-Flow monochrome symbol">
-  <rect x="2" y="2" width="60" height="60" rx="13" fill="none" stroke="currentColor" stroke-width="2" />
-  <path d="M22.5 45 L32 37.5 L41.5 45" fill="none" stroke="currentColor" stroke-opacity="0.35" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
-  <path d="M14 20 L22.5 45 L32 25.5 L41.5 45 L50 20" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round" />
-  <circle cx="14" cy="20" r="2.9" fill="currentColor" />
-  <circle cx="32" cy="25.5" r="3.3" fill="currentColor" />
-  <circle cx="50" cy="20" r="2.9" fill="currentColor" />
+  <path d="M 6.9 14 L 15.3 14 L 22.5 36.74 L 26.4 24.42 L 30.6 37.68 L 26.7 50 L 18.3 50 Z" fill="currentColor" />
+  <path d="M 25.9 14 L 34.3 14 L 45.7 50 L 37.3 50 Z" fill="currentColor" />
+  <path d="M 48.7 14 L 57.1 14 L 47 45.89 L 42.8 32.63 Z" fill="currentColor" />
 </svg>

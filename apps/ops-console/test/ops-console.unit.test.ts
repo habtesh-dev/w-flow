@@ -381,26 +381,26 @@ test('UI routes, static assets, responsive CSS, read-only boundaries, and histor
       assert.match(html, /READ-ONLY/);
     }
 
-    // 2. Brand SVG assets and CSS (palette + tablet/mobile responsive breakpoints)
+    // 2. Brand SVG assets and CSS (light institutional palette + tablet/mobile responsive breakpoints)
     for (const svgRoute of ['/favicon.svg', '/assets/logo-symbol.svg', '/assets/logo-horizontal.svg']) {
       const svgRes = await fetch(`${baseUrl}${svgRoute}`);
       assert.equal(svgRes.status, 200);
       assert.match(svgRes.headers.get('content-type') ?? '', /image\/svg\+xml/);
       const svg = await svgRes.text();
       assert.match(svg, /<svg\b/);
-      assert.match(svg, /#101B2D/i);
-      assert.match(svg, /#16C7B0/i);
+      assert.match(svg, /#0F1B2D/i);
+      assert.match(svg, /#(0D827A|17A697)/i);
+      assert.doesNotMatch(svg, /linearGradient/i);
     }
 
     const cssRes = await fetch(`${baseUrl}/assets/styles.css`);
     assert.equal(cssRes.status, 200);
     assert.match(cssRes.headers.get('content-type') ?? '', /text\/css/);
     const css = await cssRes.text();
-    assert.match(css, /#101B2D/i);
-    assert.match(css, /#16C7B0/i);
-    assert.match(css, /#65D9B2/i);
-    assert.match(css, /#E7B65C/i);
-    assert.match(css, /#F1F5F9/i);
+    assert.match(css, /#F6F5F1/i);
+    assert.match(css, /#FFFFFF/i);
+    assert.match(css, /#0F1B2D/i);
+    assert.match(css, /#0D827A/i);
     assert.match(css, /@media \(max-width: 1024px\)/);
     assert.match(css, /@media \(max-width: 640px\)/);
 
@@ -416,6 +416,7 @@ test('UI routes, static assets, responsive CSS, read-only boundaries, and histor
     assert.match(js, /Keeper halts PostgreSQL processing only/);
     assert.match(js, /UNAVAILABLE/);
     assert.match(js, /alloc-bar-svg/);
+    assert.match(js, /tabindex="0"/);
 
     // 4. All 6 verified historical Testnet tx hashes are present across proof API endpoints
     const secRes = await fetch(`${baseUrl}/api/security`);
