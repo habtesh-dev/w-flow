@@ -392,6 +392,40 @@ paths:
           $ref: '#/components/responses/ErrorResponse'
         '429':
           $ref: '#/components/responses/RateLimitedResponse'
+  /v1/summary:
+    get:
+      summary: Get tenant-scoped operational summary aggregates grouped by asset (read-only)
+      description: |
+        Requires scopes `deposits:read`, `settlements:read`, and `vaults:read` (all granted to the `reader` role).
+        Tenant identity is derived exclusively from the authenticated Bearer API key; query parameters are rejected.
+        Executes inside a `REPEATABLE READ, READ ONLY` transaction with a bounded `statement_timeout`.
+        Distinct assets (`sacContractId`) are never summed together; all counts and stroop totals are exact base-10 decimal strings.
+      responses:
+        '200':
+          description: Tenant operational summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [summary]
+                properties:
+                  summary: { $ref: '#/components/schemas/TenantOperationalSummary' }
+        '400':
+          $ref: '#/components/responses/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/ErrorResponse'
+        '403':
+          $ref: '#/components/responses/ErrorResponse'
+        '405':
+          $ref: '#/components/responses/ErrorResponse'
+        '429':
+          $ref: '#/components/responses/RateLimitedResponse'
+        '503':
+          description: Summary query timed out; incomplete aggregates are never returned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /v1/vaults/{id}/health:
     get:
       summary: Get read-only vault health, eligibility, indexer lag, settler backlog, and reconciliation status
@@ -696,3 +730,63 @@ components:
         settler: { type: object }
         tokens: { type: array, items: { type: object } }
         checkedAt: { type: string, format: date-time }
+    TenantSummaryVault:
+      type: object
+      required: [vaultId, contractId, networkPassphrase, status, pausedOnChain, haltReason, lastHealthCheckAt]
+      properties:
+        vaultId: { type: string, format: uuid }
+        contractId: { type: string, pattern: '^C[A-Z2-7]{55}$' }
+        networkPassphrase: { type: string }
+        status: { type: string, enum: [PENDING_ACTIVATION, ACTIVE, PAUSED, HALTED, RETIRED] }
+        pausedOnChain: { type: boolean }
+        haltReason: { type: [string, 'null'] }
+        lastHealthCheckAt: { type: [string, 'null'], format: date-time }
+    TenantSummaryAsset:
+      type: object
+      required:
+        - sacContractId
+        - assetDescriptor
+        - attributedDepositCount
+        - attributedAmountStroops
+        - quarantinedDepositCount
+        - quarantinedAmountStroops
+        - pendingSweepDepositCount
+        - pendingSweepAmountStroops
+        - confirmedSettlementBatchCount
+        - confirmedSettlementAmountStroops
+        - latestDepositAt
+        - latestSettlementAt
+      properties:
+        sacContractId: { type: string, pattern: '^C[A-Z2-7]{55}$' }
+        assetDescriptor: { type: [string, 'null'] }
+        attributedDepositCount: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        attributedAmountStroops: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        quarantinedDepositCount: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        quarantinedAmountStroops: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        pendingSweepDepositCount: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        pendingSweepAmountStroops: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        confirmedSettlementBatchCount: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        confirmedSettlementAmountStroops: { type: string, pattern: '^(0|[1-9][0-9]*)$' }
+        latestDepositAt: { type: [string, 'null'], format: date-time }
+        latestSettlementAt: { type: [string, 'null'], format: date-time }
+    TenantOperationalSummary:
+      type: object
+      required: [tenantId, generatedAt, semantics, vaults, assets]
+      properties:
+        tenantId: { type: string, format: uuid }
+        generatedAt: { type: string, format: date-time }
+        semantics:
+          type: object
+          required: [attributedDeposits, quarantinedDeposits, pendingSweepDeposits, confirmedSettlements, assetAggregation]
+          properties:
+            attributedDeposits: { type: string }
+            quarantinedDeposits: { type: string }
+            pendingSweepDeposits: { type: string }
+            confirmedSettlements: { type: string }
+            assetAggregation: { type: string }
+        vaults:
+          type: array
+          items: { $ref: '#/components/schemas/TenantSummaryVault' }
+        assets:
+          type: array
+          items: { $ref: '#/components/schemas/TenantSummaryAsset' }

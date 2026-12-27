@@ -654,7 +654,7 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
       ]);
     });
 
-    it('documents all 12 routes and explicit 401, 403, and 429 responses on every protected /v1 operation', () => {
+    it('documents all 13 routes and explicit 401, 403, and 429 responses on every protected /v1 operation', () => {
       const yaml = fs.readFileSync(OPENAPI_PATH, 'utf8').replace(/\r\n/g, '\n');
       assert.match(yaml, /^openapi:\s*3\.1\.0$/m);
       assert.match(yaml, /migrations 0001-0006/);
@@ -673,6 +673,7 @@ describe('apps/control-plane unit tests (Phase 3F)', () => {
         '/v1/deposits/{id}',
         '/v1/settlements',
         '/v1/settlements/{id}',
+        '/v1/summary',
         '/v1/vaults/{id}/health',
         '/v1/api-keys/rotate',
         '/v1/api-keys/{id}/revoke',

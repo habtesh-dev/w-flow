@@ -8,15 +8,24 @@ Open-source Stellar Protocol 30 / CAP-84 deposit identification, persistent even
 
 ## Quick Judge Verification
 
-Start here for fast, no-key evaluation (see also [`JUDGES.md`](JUDGES.md) and [`CLAIMS.md`](CLAIMS.md)):
+Start here for fast, zero-installation or no-key evaluation (see also [`JUDGES.md`](JUDGES.md) and [`CLAIMS.md`](CLAIMS.md)):
+
+- **Public Read-Only Operations Console (Zero-Install):** https://w-flow-azure.vercel.app
+  - Runs strictly in **Read-Only Testnet Proof Mode** (`mode: "proof"`, `readOnly: true`, `GET`/`HEAD`-only, zero signing keys, zero database credentials, strict `Content-Security-Policy: default-src 'self'`).
+  - Clearly distinguishes:
+    1. **Historical Testnet E2E Evidence (`HISTORICAL_TESTNET_EVIDENCE`):** displays the verified December 21, 2026 clean-clone 6-transaction demonstration on `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` (never presented as live production customer volume).
+    2. **Live Read-Only On-Chain Verification (`liveChainVerification: VERIFIED`):** queries Stellar Testnet Soroban RPC and Horizon server-side on request to confirm the live contract instance, pinned `ContractCode` Wasm SHA-256, and all `6/6` historical transactions.
+    3. **Live Control-Plane BFF Mode (Not Enabled Publicly):** optional server-side reader-scoped API connectivity (`OPS_CONSOLE_MODE=live`) is **not** configured or exposed on the public Vercel deployment.
+  - This console is a read-only Testnet verification interface — **not** a live production custody dashboard, **not** Mainnet-ready, and **not** independently audited.
 
 ```bash
 npm install
-npm test                # Runs all 8 offline unit suites (no Docker, keys, or network)
+npm test                # Runs all 8 offline unit suites (113 tests; no Docker, keys, or network)
+npx tsx --test apps/ops-console/test/ops-console.unit.test.ts  # 5 separate Operations Console unit tests
 npm run verify:testnet  # Read-only Testnet evidence verifier (no keys, Docker, Rust, or txs)
 ```
 
-- **`npm run verify:testnet`** is strictly **read-only**: it validates `contracts/wflow-vault/wasm-manifest.json`, checks live on-chain `ContractInstance` and `ContractCode` Wasm entries for primary contract `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` via Soroban RPC, confirms all six historical Testnet transactions on Horizon, and checks documented arithmetic (reporting local Wasm binary verification as `SKIPPED` on a fresh clone where `target/` is gitignored).
+- **`npm run verify:testnet`** is strictly **read-only**: it validates `contracts/wflow-vault/wasm-manifest.json`, checks live on-chain `ContractInstance` and `ContractCode` Wasm entries for primary contract `CAZLB4LGZV6AA27DI5JVMZUULLGY5ZA5NVYSD4EPERKNEPL2NXABUYOY` via Soroban RPC, confirms all six historical Testnet transactions on Horizon, and checks documented arithmetic (reporting `9/10 PASS, 1 SKIPPED` on a fresh clone where `target/` is gitignored, and `10/10 PASS` when the local Rust Wasm artifact is built).
 - **`npm run demo:testnet`** is a **separate live Stellar Testnet demonstration** (requires Docker PostgreSQL; see [How to Run the Demo](#how-to-run-the-demo)) that generates disposable Friendbot accounts and **signs and broadcasts real Testnet transactions**.
 
 ---
@@ -83,9 +92,10 @@ flowchart LR
 | `apps/indexer` | Read-only Stellar RPC event ingestion, attribution, quarantine, and backfill. | None (enforced at boot) |
 | `apps/settler` | Multi-vault recovery-first settlement worker & pluggable `VaultSigner` | Sweeper-role signing authority only; Admin and Pauser roles are not provided. |
 | `apps/keeper` | Read-only safety monitor, multi-provider checks, reconciliation, and off-chain operational halt/resume controls. | None (enforced at boot) |
-| `apps/control-plane` | Tenant-isolated HTTP API for CAP-84 provisioning, deposit queries, settlement status, vault health, and API key lifecycle. | None (enforced at boot) |
+| `apps/control-plane` | Tenant-isolated HTTP API for CAP-84 provisioning, deposit queries, settlement status, tenant operational summary (`GET /v1/summary`), vault health, and API key lifecycle. | None (enforced at boot) |
+| `apps/ops-console` | Read-only Operations Console BFF & UI (`https://w-flow-azure.vercel.app` in Sanitized Proof Mode with live Testnet RPC/Horizon verification; optional self-hosted reader-scoped Live BFF mode). | None (enforced at boot; `GET`/`HEAD` only) |
 
-The architecture describes the core W-Flow services. The operator-controlled Testnet judge sandbox in `apps/demo-sandbox` is a separate demonstration application and is not a hosted production service.
+The core W-Flow services power custody, indexing, settlement, monitoring, and the Control-Plane API. `apps/ops-console` is a strictly read-only BFF/UI deployed publicly in Testnet Proof Mode (`https://w-flow-azure.vercel.app`), while `apps/demo-sandbox` is a separate operator-controlled Testnet sandbox and is not publicly hosted.
 
 ---
 
@@ -159,6 +169,7 @@ Copy `.env.example` to `.env` (gitignored). Never commit real secrets or private
 | `KEEPER_*` | Network passphrase (Mainnet rejected), poll/drain timing, indexer/settler staleness & provider-skew thresholds | `apps/keeper` |
 | `CONTROL_PLANE_*` | Deployment mode (`self_hosted` or `hosted`), bind host/port, proxy trust (`CONTROL_PLANE_TRUST_TLS_PROXY`, `CONTROL_PLANE_TRUSTED_PROXY_HOPS`, `CONTROL_PLANE_TRUSTED_PROXY_IPS`), body size, isolated rate limits (`CONTROL_PLANE_RATE_LIMIT_MAX`, `CONTROL_PLANE_IP_RATE_LIMIT_MAX`, `CONTROL_PLANE_UNAUTH_RATE_LIMIT_MAX`, `CONTROL_PLANE_RATE_LIMIT_WINDOW_MS`), and health/recon age bounds | `apps/control-plane` |
 | `CONTROL_PLANE_API_KEY_PEPPER` | Required `>= 32`-char secret used for peppered HMAC-SHA256 API key hashing (placeholders rejected at startup) | `npm run api:start` |
+| `OPS_CONSOLE_*` | Optional Operations Console settings (`OPS_CONSOLE_MODE=proof`, host/port, Testnet RPC/Horizon URLs; optional self-hosted `OPS_CONSOLE_CONTROL_PLANE_URL` and reader-scoped `OPS_CONSOLE_API_KEY` when `OPS_CONSOLE_MODE=live` — never enabled on the public Vercel deployment) | `apps/ops-console` (optional) |
 
 ---
 
@@ -233,17 +244,18 @@ npm run api:start
 
 ### Offline Verification (No Docker, Keys, or Network)
 
-`npm test` invokes `npm run test:unit`, sequentially running all 8 offline unit suites (`test:poc`, `test:core`, `test:db:unit`, `test:indexer:unit`, `test:settler:unit`, `test:keeper:unit`, `test:api:unit`, `test:verify:unit`) with fail-fast error propagation:
+`npm test` invokes `npm run test:unit`, sequentially running all 8 offline unit suites (`113` tests total: `test:poc` 6, `test:core` 36, `test:db:unit` 9, `test:indexer:unit` 15, `test:settler:unit` 17, `test:keeper:unit` 3, `test:api:unit` 22, `test:verify:unit` 5) with fail-fast error propagation. Operations Console unit tests (`5` offline tests) run separately so they are never conflated with the core offline suite total:
 
 ```bash
 npm run typecheck
 npm run build
 npm test
+npx tsx --test apps/ops-console/test/ops-console.unit.test.ts
 ```
 
 ### PostgreSQL `16.16` Integration & Optional Rust Contract Suites
 
-Part of the `166` reported core automated tests (requires `docker compose up -d --wait` for PostgreSQL integration suites):
+The earlier `166` core automated test baseline comprised `108` core JS/TS unit tests (the 7 core suites prior to adding `5` `test:verify:unit` tests), `48` PostgreSQL integration tests (subsequently expanded with `2` `GET /v1/summary` tests in `test:api:integration`), and `10` Rust contract tests. Requires `docker compose up -d --wait` for PostgreSQL integration suites:
 
 ```bash
 npm run test:db:integration
@@ -283,7 +295,7 @@ npm run test:keeper:testnet
 - **Role & Key Isolation:** `apps/indexer`, `apps/keeper`, and `apps/control-plane` refuse to boot if any signing key or Stellar secret seed is present in the environment. `apps/settler` rejects Admin/Pauser keys and independently validates complete raw XDR envelopes before signing.
 - **Single-Process Rate & Concurrency Limiters:** `ControlPlaneRateLimiter` and `InFlightAuthLimiter` are per-process in-memory limiters; multi-replica hosting requires upstream gateway or shared-store enforcement.
 - **Database Halt vs. On-Chain Actions:** `apps/keeper` is strictly read-only on-chain—its halts and audited operator resume helper (`recordControlledOperatorVaultResume`) control PostgreSQL operational state and audit logs. On-chain `pause()`, `unpause()`, `rescue_token()`, and TTL extensions remain separate out-of-band governance actions.
-- **No Hosted Public Dashboard & Operator-Controlled Sandbox (`apps/demo-sandbox`):** W-Flow currently provides backend services, a REST API, and CLI commands — no publicly hosted dashboard is claimed. The optional `apps/demo-sandbox/` package is an operator-controlled Testnet sandbox requiring separately provisioned sandbox keys and vault configuration (`docs/engineering/SANDBOX-VAULT-DEPLOYMENT.json`); it is not a self-service judge application and is not publicly hosted. For clean-clone judge verification, use `npm run verify:testnet` (read-only historical evidence verifier) and `npm run demo:testnet` (clean-clone disposable-account Testnet E2E demo). External KMS/HSM `VaultSigner`, client TypeScript SDK, webhook delivery, and hosted billing/tenant onboarding UI are deferred beyond this milestone.
+- **Public Read-Only Operations Console (`apps/ops-console`) vs. Operator-Controlled Sandbox (`apps/demo-sandbox`):** W-Flow publishes a read-only Operations Console at https://w-flow-azure.vercel.app running strictly in **Sanitized Testnet Proof Mode** (`GET`/`HEAD` only, `mode: "proof"`, zero signing keys, zero database credentials, zero Control-Plane API keys, strict `Content-Security-Policy: default-src 'self'`). It presents historical Testnet E2E evidence alongside live read-only Soroban RPC/Horizon verification (`6/6` historical txs and pinned Wasm match) and does **not** connect to a live Control Plane or represent production custody activity. Separately, `apps/demo-sandbox/` is an operator-controlled Testnet sandbox requiring separately provisioned sandbox keys and vault configuration; it is not a self-service judge application and is not publicly hosted. For clean-clone CLI verification, use `npm run verify:testnet` (read-only historical evidence verifier) and `npm run demo:testnet` (clean-clone disposable-account Testnet E2E demo). External KMS/HSM `VaultSigner`, client TypeScript SDK, webhook delivery, and hosted billing/tenant onboarding UI are deferred beyond this milestone.
 
 ---
 
@@ -294,6 +306,6 @@ npm run test:keeper:testnet
 - Claims & Evidence Matrix: [`CLAIMS.md`](CLAIMS.md)
 - Engineering reports: `docs/engineering/`
 - Architecture and design records: `docs/`
-- Optional operator-controlled sandbox tests (separate from the `166` core repository tests): `40` tests (`16` offline unit + `24` PostgreSQL integration) under `apps/demo-sandbox/test/` (`npx tsx --test apps/demo-sandbox/test/demo-sandbox.unit.test.ts apps/demo-sandbox/test/demo-web.unit.test.ts` and `npx tsx --test apps/demo-sandbox/test/demo-concurrency.integration.test.ts apps/demo-sandbox/test/demo-recovery.integration.test.ts`).
+- Optional operator-controlled sandbox tests (separate from the `113` offline unit tests in `npm test`, the `5` Operations Console unit tests, and the historical `166` core baseline): `40` tests (`16` offline unit + `24` PostgreSQL integration) under `apps/demo-sandbox/test/` (`npx tsx --test apps/demo-sandbox/test/demo-sandbox.unit.test.ts apps/demo-sandbox/test/demo-web.unit.test.ts` and `npx tsx --test apps/demo-sandbox/test/demo-concurrency.integration.test.ts apps/demo-sandbox/test/demo-recovery.integration.test.ts`).
 - Contributing: Open an issue or pull request on GitHub; please ensure `npm run typecheck`, unit suites, and `cargo test` (if modifying Rust) pass before submitting.
 - Licensed under the Apache License, Version 2.0 ([LICENSE](LICENSE)).

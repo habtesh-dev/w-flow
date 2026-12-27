@@ -277,6 +277,45 @@ export interface VaultHealthView {
   readonly checkedAt: string;
 }
 
+export interface TenantSummaryVaultView {
+  readonly vaultId: string;
+  readonly contractId: ContractId;
+  readonly networkPassphrase: string;
+  readonly status: VaultStatus;
+  readonly pausedOnChain: boolean;
+  readonly haltReason: string | null;
+  readonly lastHealthCheckAt: string | null;
+}
+
+export interface TenantSummaryAssetView {
+  readonly sacContractId: ContractId;
+  readonly assetDescriptor: string | null;
+  readonly attributedDepositCount: string;
+  readonly attributedAmountStroops: string;
+  readonly quarantinedDepositCount: string;
+  readonly quarantinedAmountStroops: string;
+  readonly pendingSweepDepositCount: string;
+  readonly pendingSweepAmountStroops: string;
+  readonly confirmedSettlementBatchCount: string;
+  readonly confirmedSettlementAmountStroops: string;
+  readonly latestDepositAt: string | null;
+  readonly latestSettlementAt: string | null;
+}
+
+export interface TenantOperationalSummaryView {
+  readonly tenantId: string;
+  readonly generatedAt: string;
+  readonly semantics: {
+    readonly attributedDeposits: string;
+    readonly quarantinedDeposits: string;
+    readonly pendingSweepDeposits: string;
+    readonly confirmedSettlements: string;
+    readonly assetAggregation: string;
+  };
+  readonly vaults: readonly TenantSummaryVaultView[];
+  readonly assets: readonly TenantSummaryAssetView[];
+}
+
 export interface PaginatedResult<T> {
   readonly items: readonly T[];
   readonly nextCursor: string | null;
@@ -1698,6 +1737,176 @@ export async function getTenantVaultHealthSnapshot(
     tokens: tokenViews,
     checkedAt: new Date(nowMs).toISOString(),
   };
+}
+
+/**
+ * Compute point-in-time consistent, tenant-scoped operational summary aggregates grouped by asset.
+ *
+ * Performance & safety:
+ * - Executes inside a `REPEATABLE READ, READ ONLY` transaction with `SET LOCAL statement_timeout`.
+ * - Strictly tenant-scoped (`v.tenant_id = $1`); never mixes distinct SAC assets.
+ * - Uses PostgreSQL `NUMERIC` exact aggregation serialized `::text` so large i128 totals never lose precision.
+ * - Cost is O(N_tenant) over tenant rows in `deposits` and `sweep_batches`; timeout fails closed rather than
+ *   returning incomplete or fabricated zero totals.
+ */
+export async function getTenantOperationalSummary(
+  pool: Pool,
+  params: {
+    readonly tenantId: string;
+    readonly statementTimeoutMs?: number;
+  },
+): Promise<TenantOperationalSummaryView> {
+  const timeoutMs = Math.min(Math.max(500, Math.floor(params.statementTimeoutMs ?? 5_000)), 30_000);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    await client.query(`SET LOCAL statement_timeout = '${timeoutMs}ms'`);
+
+    const vaultsRes = await client.query<{
+      vault_id: string;
+      contract_id: string;
+      network_passphrase: string;
+      status: VaultStatus;
+      paused_on_chain: boolean;
+      halt_reason: string | null;
+      last_health_check_at: Date | null;
+    }>(
+      `SELECT v.vault_id, v.contract_id, v.network_passphrase, v.status,
+              v.paused_on_chain, v.halt_reason, v.last_health_check_at
+       FROM vaults v
+       WHERE v.tenant_id = $1
+       ORDER BY v.created_at DESC, v.vault_id DESC`,
+      [params.tenantId],
+    );
+
+    const tokenDescRes = await client.query<{
+      sac_contract_id: string;
+      asset_descriptor: string;
+    }>(
+      `SELECT DISTINCT ON (vt.sac_contract_id)
+              vt.sac_contract_id, vt.asset_descriptor
+       FROM vault_tokens vt
+       JOIN vaults v ON v.vault_id = vt.vault_id
+       WHERE v.tenant_id = $1
+       ORDER BY vt.sac_contract_id, vt.created_at DESC`,
+      [params.tenantId],
+    );
+
+    const depositsAggRes = await client.query<{
+      sac_contract_id: string;
+      attributed_count: string;
+      attributed_amount_stroops: string;
+      quarantined_count: string;
+      quarantined_amount_stroops: string;
+      pending_sweep_count: string;
+      pending_sweep_amount_stroops: string;
+      latest_deposit_at: Date | null;
+    }>(
+      `SELECT d.sac_contract_id,
+              COUNT(*) FILTER (WHERE d.classification = 'ATTRIBUTED')::text AS attributed_count,
+              COALESCE(SUM(d.amount_stroops) FILTER (WHERE d.classification = 'ATTRIBUTED'), 0)::text AS attributed_amount_stroops,
+              COUNT(*) FILTER (WHERE d.status = 'QUARANTINED')::text AS quarantined_count,
+              COALESCE(SUM(d.amount_stroops) FILTER (WHERE d.status = 'QUARANTINED'), 0)::text AS quarantined_amount_stroops,
+              COUNT(*) FILTER (WHERE d.status = 'CONFIRMED' AND d.classification = 'ATTRIBUTED')::text AS pending_sweep_count,
+              COALESCE(SUM(d.amount_stroops) FILTER (WHERE d.status = 'CONFIRMED' AND d.classification = 'ATTRIBUTED'), 0)::text AS pending_sweep_amount_stroops,
+              MAX(d.updated_at) AS latest_deposit_at
+       FROM deposits d
+       JOIN vaults v ON v.vault_id = d.vault_id
+       WHERE v.tenant_id = $1
+       GROUP BY d.sac_contract_id
+       ORDER BY d.sac_contract_id ASC`,
+      [params.tenantId],
+    );
+
+    const settlementsAggRes = await client.query<{
+      sac_contract_id: string;
+      confirmed_batch_count: string;
+      confirmed_amount_stroops: string;
+      latest_settlement_at: Date | null;
+    }>(
+      `SELECT b.sac_contract_id,
+              COUNT(*)::text AS confirmed_batch_count,
+              COALESCE(SUM(b.amount_stroops), 0)::text AS confirmed_amount_stroops,
+              MAX(b.updated_at) AS latest_settlement_at
+       FROM sweep_batches b
+       JOIN vaults v ON v.vault_id = b.vault_id
+       WHERE v.tenant_id = $1
+         AND b.state = 'CONFIRMED'
+         AND b.is_rescue = FALSE
+       GROUP BY b.sac_contract_id
+       ORDER BY b.sac_contract_id ASC`,
+      [params.tenantId],
+    );
+
+    await client.query('COMMIT');
+
+    const descriptors = new Map<string, string>();
+    for (const row of tokenDescRes.rows) {
+      descriptors.set(row.sac_contract_id, row.asset_descriptor);
+    }
+
+    const depByAsset = new Map(depositsAggRes.rows.map((r) => [r.sac_contract_id, r]));
+    const setByAsset = new Map(settlementsAggRes.rows.map((r) => [r.sac_contract_id, r]));
+    const allAssetIds = Array.from(
+      new Set<string>([...depByAsset.keys(), ...setByAsset.keys()]),
+    ).sort();
+
+    const assets: TenantSummaryAssetView[] = allAssetIds.map((sacId) => {
+      const dep = depByAsset.get(sacId);
+      const set = setByAsset.get(sacId);
+      return {
+        sacContractId: parseContractId(sacId),
+        assetDescriptor: descriptors.get(sacId) ?? null,
+        attributedDepositCount: dep ? parseU64(dep.attributed_count).toString(10) : '0',
+        attributedAmountStroops: dep ? dep.attributed_amount_stroops : '0',
+        quarantinedDepositCount: dep ? parseU64(dep.quarantined_count).toString(10) : '0',
+        quarantinedAmountStroops: dep ? dep.quarantined_amount_stroops : '0',
+        pendingSweepDepositCount: dep ? parseU64(dep.pending_sweep_count).toString(10) : '0',
+        pendingSweepAmountStroops: dep ? dep.pending_sweep_amount_stroops : '0',
+        confirmedSettlementBatchCount: set ? parseU64(set.confirmed_batch_count).toString(10) : '0',
+        confirmedSettlementAmountStroops: set ? set.confirmed_amount_stroops : '0',
+        latestDepositAt: dep?.latest_deposit_at ? dep.latest_deposit_at.toISOString() : null,
+        latestSettlementAt: set?.latest_settlement_at ? set.latest_settlement_at.toISOString() : null,
+      };
+    });
+
+    const vaults: TenantSummaryVaultView[] = vaultsRes.rows.map((v) => ({
+      vaultId: v.vault_id,
+      contractId: parseContractId(v.contract_id),
+      networkPassphrase: v.network_passphrase,
+      status: v.status,
+      pausedOnChain: v.paused_on_chain,
+      haltReason: v.halt_reason,
+      lastHealthCheckAt: v.last_health_check_at ? v.last_health_check_at.toISOString() : null,
+    }));
+
+    return {
+      tenantId: params.tenantId,
+      generatedAt: new Date().toISOString(),
+      semantics: {
+        attributedDeposits:
+          "Deposits with classification = 'ATTRIBUTED' across all lifecycle statuses (CONFIRMED, SWEEP_QUEUED, SWEPT, MANUALLY_RESOLVED).",
+        quarantinedDeposits: "Deposits with status = 'QUARANTINED'.",
+        pendingSweepDeposits:
+          "Deposits with classification = 'ATTRIBUTED' and status = 'CONFIRMED' awaiting settlement.",
+        confirmedSettlements:
+          "Sweep batches with state = 'CONFIRMED' and is_rescue = FALSE (excludes pending, failed, and rescue batches).",
+        assetAggregation:
+          'All totals are grouped strictly by sacContractId and returned as exact base-10 decimal strings; distinct assets are never summed together.',
+      },
+      vaults,
+      assets,
+    };
+  } catch (err) {
+    try {
+      await client.query('ROLLBACK');
+    } catch {
+      // Ignore rollback failure on broken/timed-out connection
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 // Re-export IdempotencyConflictError for clean HTTP 409 mapping

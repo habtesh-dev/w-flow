@@ -1276,4 +1276,368 @@ describe('apps/control-plane PostgreSQL 16.16 integration & security tests (Phas
       await fx.cleanup();
     }
   });
+
+  it('Phase 5: GET /v1/summary enforces auth, scopes, tenant isolation, per-asset exact precision, and fail-closed timeout handling', async () => {
+    const fx = await createServerFixture();
+    try {
+      const secondSac = parseContractId('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA');
+
+      // 1. Unauthenticated request rejected (401)
+      const unauth = await apiFetch(fx.handle.baseUrl, '/v1/summary');
+      assert.equal(unauth.status, 401);
+
+      // Setup Tenant A, Tenant B, and Empty Tenant C
+      const tenantA = await createTenant(fx.pool, { slug: 'sum-tenant-a', name: 'Summary A' });
+      const tenantB = await createTenant(fx.pool, { slug: 'sum-tenant-b', name: 'Summary B' });
+      const tenantC = await createTenant(fx.pool, { slug: 'sum-tenant-c', name: 'Summary C Empty' });
+
+      const keyAReader = generateApiKey(TEST_PEPPER);
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: tenantA.tenantId,
+        keyPrefix: keyAReader.keyPrefix,
+        keyHash: keyAReader.keyHash,
+        role: 'reader',
+      });
+
+      const keyAMissingScope = generateApiKey(TEST_PEPPER);
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: tenantA.tenantId,
+        keyPrefix: keyAMissingScope.keyPrefix,
+        keyHash: keyAMissingScope.keyHash,
+        role: 'reader',
+        scopes: ['deposits:read', 'settlements:read'], // Missing vaults:read
+      });
+
+      const keyBReader = generateApiKey(TEST_PEPPER);
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: tenantB.tenantId,
+        keyPrefix: keyBReader.keyPrefix,
+        keyHash: keyBReader.keyHash,
+        role: 'reader',
+      });
+
+      const keyCEmpty = generateApiKey(TEST_PEPPER);
+      await insertApiKeyRecord(fx.pool, {
+        tenantId: tenantC.tenantId,
+        keyPrefix: keyCEmpty.keyPrefix,
+        keyHash: keyCEmpty.keyHash,
+        role: 'reader',
+      });
+
+      // 2. Missing required scope rejected (403)
+      const missingScope = await apiFetch(fx.handle.baseUrl, '/v1/summary', {
+        apiKey: keyAMissingScope.plaintextKey,
+      });
+      assert.equal(missingScope.status, 403);
+
+      // 3. Invalid method (405) and unexpected query params like tenantId (400) rejected
+      const badMethod = await apiFetch(fx.handle.baseUrl, '/v1/summary', {
+        method: 'POST',
+        apiKey: keyAReader.plaintextKey,
+      });
+      assert.equal(badMethod.status, 405);
+
+      const badQuery = await apiFetch(
+        fx.handle.baseUrl,
+        `/v1/summary?tenantId=${tenantB.tenantId}`,
+        { apiKey: keyAReader.plaintextKey },
+      );
+      assert.equal(badQuery.status, 400);
+
+      // 4. Empty tenant returns accurate zero/empty arrays
+      const emptyRes = await apiFetch(fx.handle.baseUrl, '/v1/summary', {
+        apiKey: keyCEmpty.plaintextKey,
+      });
+      assert.equal(emptyRes.status, 200);
+      const emptySummary = emptyRes.body['summary'] as {
+        tenantId: string;
+        vaults: unknown[];
+        assets: unknown[];
+      };
+      assert.equal(emptySummary.tenantId, tenantC.tenantId);
+      assert.deepEqual(emptySummary.vaults, []);
+      assert.deepEqual(emptySummary.assets, []);
+
+      // Seed Tenant A vault + 2 distinct assets + exact large i128 amounts + quarantined + pending/failed/rescue batches
+      const vaultA = await seedVault(fx.pool, {
+        tenantId: tenantA.tenantId,
+        contractId: VAULT_A_CONTRACT,
+      });
+      await fx.pool.query(
+        `INSERT INTO vault_tokens (id, vault_id, sac_contract_id, asset_descriptor, onboarding_ledger, max_single_sweep, window_ledgers, window_limit, sweep_enabled, index_enabled)
+         VALUES ($1, $2, $3, 'USDC:TESTNET', 1000, 1000000000000000000000, 17280, 10000000000000000000000, TRUE, TRUE)`,
+        [crypto.randomUUID(), vaultA.vaultId, secondSac],
+      );
+
+      // Tenant B vault + deposit (must NEVER leak into Tenant A summary)
+      const vaultB = await seedVault(fx.pool, {
+        tenantId: tenantB.tenantId,
+        contractId: VAULT_B_CONTRACT,
+      });
+
+      const largeAmt1 = '100000000000000000001'; // > Number.MAX_SAFE_INTEGER
+      const largeAmt2 = '200000000000000000002';
+      const largeSum = '300000000000000000003';
+      const quarantinedAmt = '50000000';
+      const asset2Amt = '77777777';
+
+      const insertDep = async (p: {
+        vaultId: string;
+        sac: string;
+        classification: string;
+        status: string;
+        amount: string;
+        ledger: number;
+      }) => {
+        const depId = crypto.randomUUID();
+        const evId = `000000${p.ledger}-${crypto.randomUUID().slice(0, 8)}`;
+        const txHash = crypto.randomBytes(32).toString('hex');
+        await fx.pool.query(
+          `INSERT INTO chain_events (event_id, vault_id, stream_kind, contract_id, event_type, ledger, ledger_closed_at, tx_hash, amount_stroops, raw_payload)
+           VALUES ($1, $2, 'SAC_TOKEN', $3, 'transfer', $4, now(), $5, $6::numeric, '{}'::jsonb)`,
+          [evId, p.vaultId, p.sac, p.ledger, txHash, p.amount],
+        );
+        await fx.pool.query(
+          `INSERT INTO deposits (
+             deposit_id, event_id, vault_id, sac_contract_id, classification,
+             amount_stroops, status, ledger, tx_hash
+           ) VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9)`,
+          [depId, evId, p.vaultId, p.sac, p.classification, p.amount, p.status, p.ledger, txHash],
+        );
+      };
+
+      // Tenant A: 2 attributed deposits on SAC_CONTRACT (1 SWEPT, 1 CONFIRMED), 1 QUARANTINED on SAC_CONTRACT, 1 attributed on secondSac
+      await insertDep({
+        vaultId: vaultA.vaultId,
+        sac: SAC_CONTRACT,
+        classification: 'ATTRIBUTED',
+        status: 'SWEPT',
+        amount: largeAmt1,
+        ledger: 1001,
+      });
+      await insertDep({
+        vaultId: vaultA.vaultId,
+        sac: SAC_CONTRACT,
+        classification: 'ATTRIBUTED',
+        status: 'CONFIRMED',
+        amount: largeAmt2,
+        ledger: 1002,
+      });
+      await insertDep({
+        vaultId: vaultA.vaultId,
+        sac: SAC_CONTRACT,
+        classification: 'UNATTRIBUTED_NO_MUXED_ID',
+        status: 'QUARANTINED',
+        amount: quarantinedAmt,
+        ledger: 1003,
+      });
+      await insertDep({
+        vaultId: vaultA.vaultId,
+        sac: secondSac,
+        classification: 'ATTRIBUTED',
+        status: 'CONFIRMED',
+        amount: asset2Amt,
+        ledger: 1004,
+      });
+
+      // Tenant B deposit
+      await insertDep({
+        vaultId: vaultB.vaultId,
+        sac: SAC_CONTRACT,
+        classification: 'ATTRIBUTED',
+        status: 'SWEPT',
+        amount: '999999999',
+        ledger: 1005,
+      });
+
+      const insertBatch = async (p: {
+        vaultId: string;
+        sac: string;
+        dest: string;
+        nonce: number;
+        amount: string;
+        state: string;
+        isRescue: boolean;
+      }) => {
+        const batchId = crypto.randomUUID();
+        const sweepId = crypto.randomBytes(32).toString('hex');
+        await fx.pool.query(
+          `INSERT INTO sweep_batches (
+             sweep_batch_id, vault_id, sac_contract_id, destination_address, expected_nonce,
+             sweep_id, amount_stroops, is_rescue, state
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7::numeric, $8, $9)`,
+          [
+            batchId,
+            p.vaultId,
+            p.sac,
+            p.dest,
+            p.nonce,
+            sweepId,
+            p.amount,
+            p.isRescue,
+            p.state,
+          ],
+        );
+      };
+
+      // Tenant A batches: 1 CONFIRMED normal sweep (counted), 1 SUBMITTED (excluded), 1 FAILED_TERMINAL (excluded), 1 CONFIRMED rescue (excluded)
+      await insertBatch({
+        vaultId: vaultA.vaultId,
+        sac: SAC_CONTRACT,
+        dest: vaultA.destinationAddress,
+        nonce: 0,
+        amount: largeAmt1,
+        state: 'CONFIRMED',
+        isRescue: false,
+      });
+      await insertBatch({
+        vaultId: vaultA.vaultId,
+        sac: SAC_CONTRACT,
+        dest: vaultA.destinationAddress,
+        nonce: 1,
+        amount: '555555',
+        state: 'SUBMITTED',
+        isRescue: false,
+      });
+      await insertBatch({
+        vaultId: vaultA.vaultId,
+        sac: SAC_CONTRACT,
+        dest: vaultA.destinationAddress,
+        nonce: 2,
+        amount: '666666',
+        state: 'FAILED_TERMINAL',
+        isRescue: false,
+      });
+      await insertBatch({
+        vaultId: vaultA.vaultId,
+        sac: SAC_CONTRACT,
+        dest: vaultA.destinationAddress,
+        nonce: 3,
+        amount: '777777',
+        state: 'CONFIRMED',
+        isRescue: true,
+      });
+      // Tenant B confirmed batch (must never appear in Tenant A)
+      await insertBatch({
+        vaultId: vaultB.vaultId,
+        sac: SAC_CONTRACT,
+        dest: vaultB.destinationAddress,
+        nonce: 0,
+        amount: '888888888',
+        state: 'CONFIRMED',
+        isRescue: false,
+      });
+
+      // 5. Verify Tenant A summary: exact large precision, separated assets, zero Tenant B leakage
+      const resA = await apiFetch(fx.handle.baseUrl, '/v1/summary', {
+        apiKey: keyAReader.plaintextKey,
+      });
+      assert.equal(resA.status, 200);
+      const sumA = resA.body['summary'] as {
+        tenantId: string;
+        generatedAt: string;
+        vaults: Array<{ vaultId: string; contractId: string }>;
+        assets: Array<{
+          sacContractId: string;
+          assetDescriptor: string | null;
+          attributedDepositCount: string;
+          attributedAmountStroops: string;
+          quarantinedDepositCount: string;
+          quarantinedAmountStroops: string;
+          pendingSweepDepositCount: string;
+          pendingSweepAmountStroops: string;
+          confirmedSettlementBatchCount: string;
+          confirmedSettlementAmountStroops: string;
+        }>;
+      };
+      assert.equal(sumA.tenantId, tenantA.tenantId);
+      assert.equal(sumA.vaults.length, 1);
+      assert.equal(sumA.vaults[0]?.vaultId, vaultA.vaultId);
+      assert.equal(sumA.assets.length, 2);
+
+      const xlmAgg = sumA.assets.find((a) => a.sacContractId === SAC_CONTRACT);
+      const usdcAgg = sumA.assets.find((a) => a.sacContractId === secondSac);
+      assert.ok(xlmAgg);
+      assert.ok(usdcAgg);
+
+      assert.equal(xlmAgg.attributedDepositCount, '2');
+      assert.equal(xlmAgg.attributedAmountStroops, largeSum);
+      assert.equal(xlmAgg.quarantinedDepositCount, '1');
+      assert.equal(xlmAgg.quarantinedAmountStroops, quarantinedAmt);
+      assert.equal(xlmAgg.pendingSweepDepositCount, '1');
+      assert.equal(xlmAgg.pendingSweepAmountStroops, largeAmt2);
+      assert.equal(xlmAgg.confirmedSettlementBatchCount, '1');
+      assert.equal(xlmAgg.confirmedSettlementAmountStroops, largeAmt1);
+
+      assert.equal(usdcAgg.assetDescriptor, 'USDC:TESTNET');
+      assert.equal(usdcAgg.attributedDepositCount, '1');
+      assert.equal(usdcAgg.attributedAmountStroops, asset2Amt);
+      assert.equal(usdcAgg.confirmedSettlementBatchCount, '0');
+      assert.equal(usdcAgg.confirmedSettlementAmountStroops, '0');
+
+      // 6. Verify Tenant B sees only Tenant B
+      const resB = await apiFetch(fx.handle.baseUrl, '/v1/summary', {
+        apiKey: keyBReader.plaintextKey,
+      });
+      assert.equal(resB.status, 200);
+      const sumB = resB.body['summary'] as {
+        vaults: Array<{ vaultId: string }>;
+        assets: Array<{ attributedAmountStroops: string; confirmedSettlementAmountStroops: string }>;
+      };
+      assert.equal(sumB.vaults.length, 1);
+      assert.equal(sumB.vaults[0]?.vaultId, vaultB.vaultId);
+      assert.equal(sumB.assets.length, 1);
+      assert.equal(sumB.assets[0]?.attributedAmountStroops, '999999999');
+      assert.equal(sumB.assets[0]?.confirmedSettlementAmountStroops, '888888888');
+
+      // 7. Verify PostgreSQL statement_timeout (code 57014) fails closed with HTTP 503 (never fabricated zeros)
+      const originalConnect = fx.pool.connect.bind(fx.pool);
+      (fx.pool as unknown as { connect: (...args: unknown[]) => unknown }).connect = (
+        ...args: unknown[]
+      ) => {
+        if (typeof args[0] === 'function') {
+          return (originalConnect as (...a: unknown[]) => unknown)(...args);
+        }
+        return originalConnect().then((client) => {
+          const origClientQuery = client.query.bind(client);
+          const origRelease = client.release.bind(client);
+          (client as unknown as { query: typeof client.query }).query = ((
+            sql: unknown,
+            ...rest: unknown[]
+          ) => {
+            if (typeof sql === 'string' && sql.includes('FROM deposits d')) {
+              const err = Object.assign(new Error('canceling statement due to statement timeout'), {
+                code: '57014',
+              });
+              return Promise.reject(err);
+            }
+            return (origClientQuery as (...a: unknown[]) => unknown)(sql, ...rest);
+          }) as typeof client.query;
+          (client as unknown as { release: typeof client.release }).release = ((
+            err?: Error | boolean,
+          ) => {
+            (client as unknown as { query: typeof client.query }).query = origClientQuery;
+            (client as unknown as { release: typeof client.release }).release = origRelease;
+            return origRelease(err);
+          }) as typeof client.release;
+          return client;
+        });
+      };
+
+      try {
+        const timeoutRes = await apiFetch(fx.handle.baseUrl, '/v1/summary', {
+          apiKey: keyAReader.plaintextKey,
+        });
+        assert.equal(timeoutRes.status, 503);
+        assert.equal(
+          (timeoutRes.body['error'] as Record<string, string>)['code'],
+          'SUMMARY_QUERY_TIMEOUT',
+        );
+      } finally {
+        (fx.pool as unknown as { connect: typeof fx.pool.connect }).connect = originalConnect;
+      }
+    } finally {
+      await fx.cleanup();
+    }
+  });
 });

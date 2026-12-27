@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="W-Flow favicon">
+  <rect x="0" y="0" width="32" height="32" rx="7" fill="#0F1B2D" />
+  <g transform="translate(2, 2) scale(0.4375)">
+    <path d="M 6.9 14 L 15.3 14 L 22.5 36.74 L 26.4 24.42 L 30.6 37.68 L 26.7 50 L 18.3 50 Z" fill="#F7F6F3" />
+    <path d="M 25.9 14 L 34.3 14 L 45.7 50 L 37.3 50 Z" fill="#F7F6F3" />
+    <path d="M 48.7 14 L 57.1 14 L 47 45.89 L 42.8 32.63 Z" fill="#17A697" />
+  </g>
+</svg>
