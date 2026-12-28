@@ -302,6 +302,7 @@ npm run test:keeper:testnet
 ## Documentation, Contributing & License
 
 - Repository: https://github.com/habtesh-dev/w-flow
+- Demo Video: https://youtu.be/csZmhFj05gk
 - Judge's Guide: [`JUDGES.md`](JUDGES.md)
 - Claims & Evidence Matrix: [`CLAIMS.md`](CLAIMS.md)
 - Engineering reports: `docs/engineering/`
